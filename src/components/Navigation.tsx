@@ -1,0 +1,174 @@
+import React from 'react';
+import {
+  BookMarked,
+  BookOpen,
+  LayoutDashboard,
+  Library,
+  Moon,
+  Settings,
+  Sun,
+} from 'lucide-react';
+import type { AppView, ProfileColor, ProfileSummary } from '../types/bible';
+import { ProfileSwitcher } from './ProfileSwitcher';
+
+interface NavigationProps {
+  activeView: AppView;
+  onSelectView: (view: AppView) => void;
+  theme: 'dark' | 'light';
+  onToggleTheme: () => void;
+  totalRead: number;
+  totalChapters: number;
+  percentComplete: number;
+  streak: number;
+  profiles: ProfileSummary[];
+  activeProfileId: string;
+  onSelectProfile: (id: string) => void;
+  onCreateProfile: (name: string, color: ProfileColor) => void;
+}
+
+const NAV_ITEMS: { id: AppView; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
+  { id: 'dashboard', label: 'Today', icon: LayoutDashboard },
+  { id: 'books', label: 'Books', icon: Library },
+  { id: 'reader', label: 'Reader', icon: BookOpen },
+  { id: 'study', label: 'Study', icon: BookMarked },
+  { id: 'settings', label: 'Settings', icon: Settings },
+];
+
+export const Navigation: React.FC<NavigationProps> = ({
+  activeView,
+  onSelectView,
+  theme,
+  onToggleTheme,
+  totalRead,
+  totalChapters,
+  percentComplete,
+  streak,
+  profiles,
+  activeProfileId,
+  onSelectProfile,
+  onCreateProfile,
+}) => {
+  return (
+    <>
+      {/* Desktop Sidebar */}
+      <aside className="hidden md:flex md:flex-col md:fixed md:inset-y-0 md:left-0 md:w-64 z-30 bg-white dark:bg-[#0f172a] border-r border-slate-200 dark:border-slate-800/80">
+        {/* Brand */}
+        <div className="flex items-center justify-between px-5 h-16 border-b border-slate-200/70 dark:border-slate-800/80">
+          <button
+            type="button"
+            onClick={() => onSelectView('dashboard')}
+            className="flex items-center gap-3 text-left group"
+          >
+            <div className="w-9 h-9 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center ring-1 ring-emerald-500/25 group-hover:bg-emerald-500/20 transition-colors">
+              <BookOpen className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="text-sm font-semibold tracking-tight text-slate-900 dark:text-slate-100 leading-tight">
+                Daily Bible
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 leading-tight mt-0.5">
+                Reading &amp; Tracker
+              </div>
+            </div>
+          </button>
+          <button
+            type="button"
+            onClick={onToggleTheme}
+            title={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+            aria-label={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+            className="p-2 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800 transition-colors"
+          >
+            {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+          </button>
+        </div>
+
+        {/* Household Profile Switcher */}
+        <div className="px-3 pt-4">
+          <ProfileSwitcher
+            profiles={profiles}
+            activeProfileId={activeProfileId}
+            onSelectProfile={onSelectProfile}
+            onCreateProfile={onCreateProfile}
+          />
+        </div>
+
+        {/* Navigation links */}
+        <nav className="flex-1 px-3 py-4 space-y-1">
+          {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
+            const active = activeView === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => onSelectView(id)}
+                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-all ${
+                  active
+                    ? 'bg-emerald-500/12 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300 ring-1 ring-emerald-500/25'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800/70'
+                }`}
+              >
+                <Icon className={`w-4 h-4 ${active ? 'text-emerald-600 dark:text-emerald-400' : ''}`} />
+                <span>{label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* Compact Progress Footer */}
+        <div className="p-4 m-3 rounded-2xl bg-slate-50 dark:bg-[#1e293b]/70 border border-slate-200/80 dark:border-slate-700/60">
+          <div className="flex items-center justify-between text-xs mb-2">
+            <span className="font-medium text-slate-700 dark:text-slate-300">Bible Progress</span>
+            <span className="font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums">
+              {percentComplete.toFixed(1)}%
+            </span>
+          </div>
+          <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+            <div
+              className="h-full rounded-full bg-emerald-500 transition-all duration-500"
+              style={{ width: `${Math.min(100, Math.max(0, percentComplete))}%` }}
+            />
+          </div>
+          <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 mt-2.5 tabular-nums">
+            <span>
+              {totalRead.toLocaleString()} / {totalChapters.toLocaleString()} ch
+            </span>
+            <span>{streak}d streak</span>
+          </div>
+        </div>
+      </aside>
+
+      {/* Mobile Bottom Navigation Bar */}
+      <nav
+        aria-label="Mobile navigation"
+        className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 dark:bg-[#0f172a]/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800/90 pb-safe"
+      >
+        <div className="grid grid-cols-5 h-16">
+          {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
+            const active = activeView === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => onSelectView(id)}
+                className={`flex flex-col items-center justify-center gap-1 transition-colors ${
+                  active
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : 'text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                <div
+                  className={`px-2.5 py-1 rounded-full transition-colors ${
+                    active ? 'bg-emerald-500/15' : ''
+                  }`}
+                >
+                  <Icon className="w-5 h-5" />
+                </div>
+                <span className="text-[10px] font-medium leading-none">{label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+    </>
+  );
+};

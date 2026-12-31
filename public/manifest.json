@@ -1,0 +1,18 @@
+{
+  "name": "Daily Bible Reading & Tracker",
+  "short_name": "Daily Bible",
+  "description": "Calm, fast Daily Bible Reading tracker and reader with 9 translations, ESV Studio Audio, study journal, and family profiles.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0b0f19",
+  "theme_color": "#0b0f19",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

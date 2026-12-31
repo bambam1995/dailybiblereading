@@ -1,0 +1,913 @@
+require('dotenv').config();
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const express = require('express');
+const cors = require('cors');
+
+// Brookshire Fleet Crash Resilience
+process.on('uncaughtException', (err) => {
+  console.error('⚠️ [uncaughtException]:', err);
+});
+process.on('unhandledRejection', (reason) => {
+  console.error('⚠️ [unhandledRejection]:', reason);
+});
+
+const PORT = Number(process.env.PORT) || 4500;
+let DATA_DIR = process.env.DBR_DATA_DIR || path.join(__dirname, 'data');
+let DB_FILE = path.join(DATA_DIR, 'daily-bible-reading.json');
+let BACKUP_FILE = path.join(DATA_DIR, 'daily-bible-reading.backup.json');
+
+function setDataDir(dir) {
+  DATA_DIR = dir;
+  DB_FILE = path.join(DATA_DIR, 'daily-bible-reading.json');
+  BACKUP_FILE = path.join(DATA_DIR, 'daily-bible-reading.backup.json');
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+}
+
+fs.mkdirSync(DATA_DIR, { recursive: true });
+
+const BOOK_NAMES = {
+  GEN: 'Genesis',
+  EXO: 'Exodus',
+  LEV: 'Leviticus',
+  NUM: 'Numbers',
+  DEU: 'Deuteronomy',
+  JOS: 'Joshua',
+  JDG: 'Judges',
+  RUT: 'Ruth',
+  '1SA': '1 Samuel',
+  '2SA': '2 Samuel',
+  '1KI': '1 Kings',
+  '2KI': '2 Kings',
+  '1CH': '1 Chronicles',
+  '2CH': '2 Chronicles',
+  EZR: 'Ezra',
+  NEH: 'Nehemiah',
+  EST: 'Esther',
+  JOB: 'Job',
+  PSA: 'Psalms',
+  PRO: 'Proverbs',
+  ECC: 'Ecclesiastes',
+  SNG: 'Song of Solomon',
+  ISA: 'Isaiah',
+  JER: 'Jeremiah',
+  LAM: 'Lamentations',
+  EZK: 'Ezekiel',
+  DAN: 'Daniel',
+  HOS: 'Hosea',
+  JOL: 'Joel',
+  AMO: 'Amos',
+  OBA: 'Obadiah',
+  JON: 'Jonah',
+  MIC: 'Micah',
+  NAM: 'Nahum',
+  HAB: 'Habakkuk',
+  ZEP: 'Zephaniah',
+  HAG: 'Haggai',
+  ZEC: 'Zechariah',
+  MAL: 'Malachi',
+  MAT: 'Matthew',
+  MRK: 'Mark',
+  LUK: 'Luke',
+  JHN: 'John',
+  ACT: 'Acts',
+  ROM: 'Romans',
+  '1CO': '1 Corinthians',
+  '2CO': '2 Corinthians',
+  GAL: 'Galatians',
+  EPH: 'Ephesians',
+  PHP: 'Philippians',
+  COL: 'Colossians',
+  '1TH': '1 Thessalonians',
+  '2TH': '2 Thessalonians',
+  '1TI': '1 Timothy',
+  '2TI': '2 Timothy',
+  TIT: 'Titus',
+  PHM: 'Philemon',
+  HEB: 'Hebrews',
+  JAS: 'James',
+  '1PE': '1 Peter',
+  '2PE': '2 Peter',
+  '1JN': '1 John',
+  '2JN': '2 John',
+  '3JN': '3 John',
+  JUD: 'Jude',
+  REV: 'Revelation',
+};
+
+const NAME_TO_BOOK_ID = {};
+for (const [id, name] of Object.entries(BOOK_NAMES)) {
+  NAME_TO_BOOK_ID[name.toLowerCase()] = id;
+}
+NAME_TO_BOOK_ID['psalm'] = 'PSA';
+NAME_TO_BOOK_ID['song of songs'] = 'SNG';
+
+const VALID_PROFILE_COLORS = new Set(['emerald', 'sky', 'amber', 'indigo', 'rose']);
+
+function getLocalDateString(date = new Date()) {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function getInitialSeedState() {
+  return {
+    version: 2,
+    updatedAt: new Date(0).toISOString(),
+    preferences: {
+      theme: 'dark',
+      startDate: `${new Date().getFullYear()}-01-01`,
+      plan: 'canonical',
+      translation: 'KJV',
+      compareEnabled: false,
+      compareTranslation: 'NET',
+      compareLayout: 'split',
+      fontFamily: 'serif',
+      fontSize: 'md',
+      catchUp: { mode: 'none' },
+      apiKeys: {
+        esvApiKey: '',
+        apiBibleKey: '',
+        apiBibleNkjvId: '',
+        apiBibleCsbId: '',
+        apiBibleNasbId: '',
+        apiBibleBsbId: '',
+        apiBibleWebId: '',
+        apiBibleAsvId: '',
+        apiBibleKjvId: '',
+      },
+    },
+    chapters: {},
+    annotations: {},
+    prayers: [],
+    lastOpened: { bookId: 'GEN', chapter: 1 },
+  };
+}
+
+function getInitialMultiProfileDb() {
+  const now = new Date().toISOString();
+  return {
+    schemaVersion: 2,
+    profiles: {
+      default: {
+        id: 'default',
+        name: 'My Reading',
+        color: 'emerald',
+        createdAt: now,
+        state: getInitialSeedState(),
+      },
+    },
+  };
+}
+
+function normalizeStateForDb(raw) {
+  const base = getInitialSeedState();
+  if (!raw || typeof raw !== 'object') return base;
+  return {
+    ...base,
+    ...raw,
+    version: 2,
+    preferences: {
+      ...base.preferences,
+      ...(raw.preferences || {}),
+      catchUp: {
+        mode: raw.preferences?.catchUp?.mode === 'rebalance' ? 'rebalance' : 'none',
+        ...(raw.preferences?.catchUp?.targetEndDate
+          ? { targetEndDate: raw.preferences.catchUp.targetEndDate }
+          : {}),
+      },
+      apiKeys: {
+        ...base.preferences.apiKeys,
+        ...(raw.preferences?.apiKeys || {}),
+      },
+    },
+    chapters: raw.chapters && typeof raw.chapters === 'object' ? raw.chapters : {},
+    annotations: raw.annotations && typeof raw.annotations === 'object' ? raw.annotations : {},
+    prayers: Array.isArray(raw.prayers) ? raw.prayers : [],
+    lastOpened:
+      raw.lastOpened && typeof raw.lastOpened === 'object' ? raw.lastOpened : base.lastOpened,
+    updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : base.updatedAt,
+  };
+}
+
+function readDb() {
+  try {
+    if (!fs.existsSync(DB_FILE)) {
+      const initial = getInitialMultiProfileDb();
+      writeDb(initial);
+      return initial;
+    }
+    const raw = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
+
+    // Automatic lossless v1 -> v2 migration
+    if (!raw.profiles || typeof raw.profiles !== 'object') {
+      const now = new Date().toISOString();
+      const migrated = {
+        schemaVersion: 2,
+        profiles: {
+          default: {
+            id: 'default',
+            name: 'My Reading',
+            color: 'emerald',
+            createdAt: now,
+            state: normalizeStateForDb(raw),
+          },
+        },
+      };
+      writeDb(migrated);
+      console.log('✓ Migrated DB schema v1 -> v2 (multi-profile)');
+      return migrated;
+    }
+
+    return raw;
+  } catch (err) {
+    console.error('Failed to read DB file, attempting backup:', err.message);
+    try {
+      if (fs.existsSync(BACKUP_FILE)) {
+        const backup = JSON.parse(fs.readFileSync(BACKUP_FILE, 'utf8'));
+        if (backup && backup.profiles) return backup;
+      }
+    } catch (_) {}
+    return getInitialMultiProfileDb();
+  }
+}
+
+function writeDb(db) {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  if (fs.existsSync(DB_FILE)) {
+    try {
+      fs.copyFileSync(DB_FILE, BACKUP_FILE);
+    } catch (_) {}
+  }
+  const tmpFile = `${DB_FILE}.tmp`;
+  fs.writeFileSync(tmpFile, JSON.stringify(db, null, 2), 'utf8');
+  fs.renameSync(tmpFile, DB_FILE);
+}
+
+function resolveProfileId(db, requestedId) {
+  const clean = String(requestedId || 'default').trim();
+  if (clean && db.profiles[clean]) return clean;
+  const firstKey = Object.keys(db.profiles)[0];
+  return firstKey || 'default';
+}
+
+function summarizeProfile(p) {
+  const chapters = p.state?.chapters || {};
+  let chaptersRead = 0;
+  for (const val of Object.values(chapters)) {
+    if (val && val.completed) chaptersRead += 1;
+  }
+  return {
+    id: p.id,
+    name: p.name,
+    color: p.color,
+    createdAt: p.createdAt,
+    chaptersRead,
+    plan: p.state?.preferences?.plan || 'canonical',
+  };
+}
+
+function getNetworkInfo(port) {
+  const hostname = os.hostname().toLowerCase();
+  const nets = os.networkInterfaces();
+  let tailscaleIp = null;
+  let lanIp = null;
+
+  for (const name of Object.keys(nets)) {
+    for (const net of nets[name] || []) {
+      if (net.family === 'IPv4' && !net.internal) {
+        if (name.toLowerCase().includes('tailscale') || net.address.startsWith('100.')) {
+          tailscaleIp = net.address;
+        } else if (!lanIp) {
+          lanIp = net.address;
+        }
+      }
+    }
+  }
+
+  return {
+    hostname,
+    port,
+    localUrl: `http://localhost:${port}`,
+    lanUrl: lanIp ? `http://${lanIp}:${port}` : null,
+    tailscaleUrl: tailscaleIp ? `http://${tailscaleIp}:${port}` : null,
+    hostUrl: `http://${hostname}:${port}`,
+  };
+}
+
+function decodeHtmlEntities(input) {
+  return String(input || '')
+    .replace(/<[^>]*>/g, '')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&mdash;|&#8212;/g, '—')
+    .replace(/&ndash;|&#8211;/g, '–')
+    .replace(/&lsquo;|&#8216;/g, '‘')
+    .replace(/&rsquo;|&#8217;/g, '’')
+    .replace(/&ldquo;|&#8220;/g, '“')
+    .replace(/&rdquo;|&#8221;/g, '”')
+    .replace(/&#(\d+);/g, (_, code) => String.fromCharCode(Number(code)))
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function parseBracketedVerses(rawText) {
+  const cleaned = String(rawText || '').replace(/\r/g, '').trim();
+  const verses = [];
+  const regex = /\[(\d+)\]\s*/g;
+  const matches = Array.from(cleaned.matchAll(regex));
+  if (matches.length === 0) return verses;
+  for (let i = 0; i < matches.length; i++) {
+    const verseNum = Number(matches[i][1]);
+    const start = (matches[i].index || 0) + matches[i][0].length;
+    const end = i + 1 < matches.length ? matches[i + 1].index || cleaned.length : cleaned.length;
+    const text = cleaned
+      .slice(start, end)
+      .replace(/\s*\(ESV\)\s*$/i, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (verseNum >= 1 && text) {
+      verses.push({ verse: verseNum, text });
+    }
+  }
+  return verses;
+}
+
+function parseReferenceString(refStr) {
+  const m = String(refStr || '').trim().match(/^([1-3]?\s*[A-Za-z\s]+?)\s+(\d+)(?::(\d+))?/);
+  if (!m) return null;
+  const bookKey = m[1].trim().toLowerCase().replace(/\s+/g, ' ');
+  const bookId = NAME_TO_BOOK_ID[bookKey];
+  if (!bookId) return null;
+  const chapter = Number(m[2]);
+  const verse = m[3] ? Number(m[3]) : undefined;
+  return {
+    bookId,
+    bookName: BOOK_NAMES[bookId],
+    chapter,
+    verse,
+  };
+}
+
+function getApiBibleEnvIds() {
+  return {
+    NKJV: process.env.API_BIBLE_NKJV_ID,
+    CSB: process.env.API_BIBLE_CSB_ID,
+    NASB: process.env.API_BIBLE_NASB_ID,
+    BSB: process.env.API_BIBLE_BSB_ID,
+    WEB: process.env.API_BIBLE_WEB_ID,
+    ASV: process.env.API_BIBLE_ASV_ID,
+    KJV: process.env.API_BIBLE_KJV_ID,
+  };
+}
+
+const app = express();
+app.use(cors());
+app.use(express.json({ limit: '5mb' }));
+
+app.get('/api/health', (req, res) => {
+  res.json({
+    status: 'ok',
+    app: 'Daily Bible Reading',
+    port: PORT,
+    time: new Date().toISOString(),
+  });
+});
+
+app.get('/api/network', (req, res) => {
+  res.json(getNetworkInfo(PORT));
+});
+
+// --- Profile Management Endpoints ---
+app.get('/api/profiles', (req, res) => {
+  const db = readDb();
+  const list = Object.values(db.profiles).map(summarizeProfile);
+  res.json({ profiles: list });
+});
+
+app.post('/api/profiles', (req, res) => {
+  const name = String(req.body?.name || '').trim().slice(0, 40);
+  const rawColor = String(req.body?.color || 'emerald').toLowerCase();
+  const color = VALID_PROFILE_COLORS.has(rawColor) ? rawColor : 'emerald';
+  if (!name) {
+    return res.status(400).json({ error: 'Profile name is required' });
+  }
+  const db = readDb();
+  const slugBase = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'member';
+  let id = slugBase;
+  let counter = 2;
+  while (db.profiles[id]) {
+    id = `${slugBase}-${counter}`;
+    counter += 1;
+  }
+  const profile = {
+    id,
+    name,
+    color,
+    createdAt: new Date().toISOString(),
+    state: getInitialSeedState(),
+  };
+  db.profiles[id] = profile;
+  writeDb(db);
+  res.status(201).json({ profile: summarizeProfile(profile) });
+});
+
+app.patch('/api/profiles/:id', (req, res) => {
+  const id = String(req.params.id || '').trim();
+  const db = readDb();
+  const target = db.profiles[id];
+  if (!target) {
+    return res.status(404).json({ error: 'Profile not found' });
+  }
+  if (typeof req.body?.name === 'string' && req.body.name.trim()) {
+    target.name = req.body.name.trim().slice(0, 40);
+  }
+  if (typeof req.body?.color === 'string' && VALID_PROFILE_COLORS.has(req.body.color)) {
+    target.color = req.body.color;
+  }
+  writeDb(db);
+  res.json({ profile: summarizeProfile(target) });
+});
+
+app.delete('/api/profiles/:id', (req, res) => {
+  const id = String(req.params.id || '').trim();
+  const db = readDb();
+  if (!db.profiles[id]) {
+    return res.status(404).json({ error: 'Profile not found' });
+  }
+  if (Object.keys(db.profiles).length <= 1) {
+    return res.status(400).json({ error: 'Cannot delete the last remaining profile' });
+  }
+  delete db.profiles[id];
+  writeDb(db);
+  res.json({ status: 'ok' });
+});
+
+// --- Per-Profile State Endpoints ---
+app.get('/api/state', (req, res) => {
+  const db = readDb();
+  const profileId = resolveProfileId(db, req.query.profileId);
+  res.json(db.profiles[profileId]?.state || getInitialSeedState());
+});
+
+app.put('/api/state', (req, res) => {
+  const payload = req.body;
+  if (!payload || typeof payload !== 'object' || !payload.preferences) {
+    return res.status(400).json({ error: 'Invalid state payload' });
+  }
+  const db = readDb();
+  const profileId = resolveProfileId(db, req.query.profileId);
+  const next = normalizeStateForDb({
+    ...payload,
+    updatedAt: typeof payload.updatedAt === 'string' ? payload.updatedAt : new Date().toISOString(),
+  });
+  db.profiles[profileId].state = next;
+  writeDb(db);
+  res.json({ status: 'ok', profileId, updatedAt: next.updatedAt });
+});
+
+app.get('/api/export-backup', (req, res) => {
+  const db = readDb();
+  const profileId = resolveProfileId(db, req.query.profileId);
+  const profile = db.profiles[profileId];
+  const stamp = getLocalDateString();
+  res.setHeader('Content-Type', 'application/json');
+  res.setHeader(
+    'Content-Disposition',
+    `attachment; filename="daily-bible-reading_${profileId}_backup_${stamp}.json"`
+  );
+  res.send(JSON.stringify(profile.state, null, 2));
+});
+
+app.post('/api/import-backup', (req, res) => {
+  const payload = req.body;
+  if (!payload || typeof payload !== 'object') {
+    return res.status(400).json({ error: 'Invalid backup JSON payload' });
+  }
+  const db = readDb();
+  const profileId = resolveProfileId(db, req.query.profileId);
+  const merged = normalizeStateForDb({
+    ...payload,
+    updatedAt: new Date().toISOString(),
+  });
+  db.profiles[profileId].state = merged;
+  writeDb(db);
+  res.json({ status: 'ok', profileId, state: merged });
+});
+
+app.post('/api/reset', (req, res) => {
+  const db = readDb();
+  const profileId = resolveProfileId(db, req.query.profileId);
+  const fresh = getInitialSeedState();
+  fresh.updatedAt = new Date().toISOString();
+  db.profiles[profileId].state = fresh;
+  writeDb(db);
+  res.json({ status: 'ok', profileId, state: fresh });
+});
+
+// --- Bible API Status ---
+app.get('/api/bible/status', (req, res) => {
+  res.json({
+    esvConfigured: Boolean(process.env.ESV_API_KEY && process.env.ESV_API_KEY.trim()),
+    apiBibleConfigured: Boolean(process.env.API_BIBLE_KEY && process.env.API_BIBLE_KEY.trim()),
+    nkjvIdConfigured: Boolean(process.env.API_BIBLE_NKJV_ID && process.env.API_BIBLE_NKJV_ID.trim()),
+    csbIdConfigured: Boolean(process.env.API_BIBLE_CSB_ID && process.env.API_BIBLE_CSB_ID.trim()),
+    nasbIdConfigured: Boolean(process.env.API_BIBLE_NASB_ID && process.env.API_BIBLE_NASB_ID.trim()),
+    bsbIdConfigured: Boolean(process.env.API_BIBLE_BSB_ID && process.env.API_BIBLE_BSB_ID.trim()),
+    webIdConfigured: Boolean(process.env.API_BIBLE_WEB_ID && process.env.API_BIBLE_WEB_ID.trim()),
+    asvIdConfigured: Boolean(process.env.API_BIBLE_ASV_ID && process.env.API_BIBLE_ASV_ID.trim()),
+    kjvIdConfigured: Boolean(process.env.API_BIBLE_KJV_ID && process.env.API_BIBLE_KJV_ID.trim()),
+  });
+});
+
+// --- ESV Studio Audio Streaming Proxy (with Range support for mobile seeking) ---
+app.get('/api/bible/audio/ESV/:bookId/:chapter', async (req, res) => {
+  const bookId = String(req.params.bookId || '').toUpperCase();
+  const chapter = Number(req.params.chapter);
+  const bookName = BOOK_NAMES[bookId];
+  if (!bookName || !Number.isInteger(chapter) || chapter < 1) {
+    return res.status(400).json({ error: 'Invalid bookId or chapter' });
+  }
+  const esvKey = String(req.headers['x-esv-api-key'] || process.env.ESV_API_KEY || '').trim();
+  if (!esvKey) {
+    return res.status(401).json({ error: 'ESV_API_KEY not configured' });
+  }
+  try {
+    const reference = `${bookName} ${chapter}`;
+    const url = `https://api.esv.org/v3/passage/audio/?q=${encodeURIComponent(reference)}`;
+    const upstream = await fetch(url, {
+      headers: { Authorization: `Token ${esvKey}` },
+    });
+    if (!upstream.ok) {
+      return res.status(502).json({ error: `ESV Audio API returned HTTP ${upstream.status}` });
+    }
+    const buf = Buffer.from(await upstream.arrayBuffer());
+    const total = buf.length;
+    res.setHeader('Content-Type', 'audio/mpeg');
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+
+    const range = req.headers.range;
+    if (range) {
+      const m = /bytes=(\d*)-(\d*)/.exec(range);
+      if (m) {
+        const start = m[1] ? Number(m[1]) : 0;
+        const end = m[2] ? Math.min(total - 1, Number(m[2])) : total - 1;
+        if (start <= end && start < total) {
+          res.status(206);
+          res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
+          res.setHeader('Content-Length', end - start + 1);
+          return res.send(buf.subarray(start, end + 1));
+        }
+      }
+    }
+
+    res.setHeader('Content-Length', total);
+    return res.send(buf);
+  } catch (err) {
+    console.error('ESV audio proxy error:', err.message);
+    return res.status(502).json({ error: 'Unable to fetch ESV studio audio' });
+  }
+});
+
+// --- Full-Bible Keyword Search Proxy ---
+app.get('/api/bible/search/:translation', async (req, res) => {
+  const requestedTr = String(req.params.translation || 'ESV').toUpperCase();
+  const query = String(req.query.q || '').trim();
+  const limit = Math.max(1, Math.min(50, Number(req.query.limit) || 25));
+
+  if (!query) {
+    return res.json({ hits: [], total: 0, searchedTranslation: requestedTr });
+  }
+
+  let effectiveTr = requestedTr;
+  let noteMessage = undefined;
+  if (effectiveTr === 'NET') {
+    effectiveTr = process.env.ESV_API_KEY ? 'ESV' : 'KJV';
+    noteMessage = `NET doesn't expose a keyword search API — showing matches from ${effectiveTr}.`;
+  }
+
+  try {
+    if (effectiveTr === 'ESV') {
+      const esvKey = String(req.headers['x-esv-api-key'] || process.env.ESV_API_KEY || '').trim();
+      if (!esvKey) {
+        return res.status(400).json({ error: 'ESV_API_KEY is not configured.' });
+      }
+      const params = new URLSearchParams({ q: query, 'page-size': String(limit) });
+      const r = await fetch(`https://api.esv.org/v3/passage/search/?${params.toString()}`, {
+        headers: { Authorization: `Token ${esvKey}` },
+      });
+      if (!r.ok) {
+        return res.status(502).json({ error: `ESV search returned HTTP ${r.status}` });
+      }
+      const data = await r.json();
+      const hits = (Array.isArray(data.results) ? data.results : [])
+        .map((item) => {
+          const parsed = parseReferenceString(item.reference);
+          if (!parsed) return null;
+          return {
+            bookId: parsed.bookId,
+            bookName: parsed.bookName,
+            chapter: parsed.chapter,
+            verse: parsed.verse,
+            reference: item.reference,
+            text: String(item.content || '').replace(/\s+/g, ' ').trim(),
+            translation: 'ESV',
+          };
+        })
+        .filter(Boolean);
+      return res.json({
+        hits,
+        total: Number(data.total_results ?? hits.length),
+        searchedTranslation: 'ESV',
+        message: noteMessage,
+      });
+    }
+
+    const envIds = getApiBibleEnvIds();
+    const apiBibleKey = String(
+      req.headers['x-api-bible-key'] || process.env.API_BIBLE_KEY || ''
+    ).trim();
+    const bibleId = String(req.headers['x-api-bible-id'] || envIds[effectiveTr] || '').trim();
+    if (!apiBibleKey || !bibleId) {
+      return res.status(400).json({ error: `${effectiveTr} search requires API.Bible configuration.` });
+    }
+
+    const url =
+      `https://rest.api.bible/v1/bibles/${encodeURIComponent(bibleId)}/search` +
+      `?query=${encodeURIComponent(query)}&limit=${limit}&sort=relevance`;
+    const r = await fetch(url, {
+      headers: { 'api-key': apiBibleKey, Accept: 'application/json' },
+    });
+    if (!r.ok) {
+      return res.status(502).json({ error: `API.Bible search returned HTTP ${r.status}` });
+    }
+    const data = await r.json();
+    const verses = Array.isArray(data?.data?.verses) ? data.data.verses : [];
+    const hits = verses
+      .map((v) => {
+        const parts = String(v.id || '').split('.');
+        const bookId = String(v.bookId || parts[0] || '').toUpperCase();
+        const bookName = BOOK_NAMES[bookId];
+        const chapter = Number(parts[1] || String(v.chapterId || '').split('.')[1] || 1);
+        const verse = Number(parts[2] || 0) || undefined;
+        if (!bookName || !Number.isInteger(chapter)) return null;
+        return {
+          bookId,
+          bookName,
+          chapter,
+          verse,
+          reference: v.reference || `${bookName} ${chapter}${verse ? `:${verse}` : ''}`,
+          text: decodeHtmlEntities(v.text || ''),
+          translation: effectiveTr,
+        };
+      })
+      .filter(Boolean);
+
+    return res.json({
+      hits,
+      total: Number(data?.data?.total ?? hits.length),
+      searchedTranslation: effectiveTr,
+      message: noteMessage,
+    });
+  } catch (err) {
+    console.error(`Search error (${effectiveTr} "${query}"):`, err.message);
+    return res.status(502).json({ error: 'Unable to complete scripture search right now' });
+  }
+});
+
+// --- Bible Chapter Proxy ---
+app.get('/api/bible/:translation/:bookId/:chapter', async (req, res) => {
+  const translation = String(req.params.translation || '').toUpperCase();
+  const bookId = String(req.params.bookId || '').toUpperCase();
+  const chapter = Number(req.params.chapter);
+  const bookName = BOOK_NAMES[bookId];
+
+  if (!bookName || !Number.isInteger(chapter) || chapter < 1) {
+    return res.status(400).json({ error: 'Invalid bookId or chapter' });
+  }
+
+  const reference = `${bookName} ${chapter}`;
+
+  try {
+    // --- ESV (Crossway API) ---
+    if (translation === 'ESV') {
+      const esvKey = String(req.headers['x-esv-api-key'] || process.env.ESV_API_KEY || '').trim();
+      if (!esvKey) {
+        return res.json({
+          status: 'needs-key',
+          translation: 'ESV',
+          reference,
+          message:
+            'Add ESV_API_KEY to .env (or paste your key in Settings) to load ESV. Free keys are available at api.esv.org.',
+        });
+      }
+      const params = new URLSearchParams({
+        q: reference,
+        'include-passage-references': 'false',
+        'include-verse-numbers': 'true',
+        'include-footnotes': 'false',
+        'include-headings': 'false',
+        'include-short-copyright': 'true',
+      });
+      const r = await fetch(`https://api.esv.org/v3/passage/text/?${params.toString()}`, {
+        headers: { Authorization: `Token ${esvKey}` },
+      });
+      if (!r.ok) {
+        return res.status(502).json({ error: `ESV API returned HTTP ${r.status}` });
+      }
+      const data = await r.json();
+      const passage = Array.isArray(data.passages) ? data.passages.join('\n') : '';
+      const verses = parseBracketedVerses(passage);
+      return res.json({
+        translation: 'ESV',
+        bookId,
+        bookName,
+        chapter,
+        reference,
+        verses,
+        copyright: 'Scripture quotations are from the ESV® Bible (Crossway).',
+      });
+    }
+
+    // --- NKJV / CSB / NASB / BSB / WEB / ASV (API.Bible) ---
+    const envIds = getApiBibleEnvIds();
+    const keyedSet = ['NKJV', 'CSB', 'NASB', 'BSB', 'WEB', 'ASV'];
+    if (keyedSet.includes(translation)) {
+      const apiBibleKey = String(
+        req.headers['x-api-bible-key'] || process.env.API_BIBLE_KEY || ''
+      ).trim();
+      const bibleId = String(req.headers['x-api-bible-id'] || envIds[translation] || '').trim();
+
+      if (!apiBibleKey || !bibleId) {
+        return res.json({
+          status: 'needs-key',
+          translation,
+          reference,
+          message: `Add API_BIBLE_KEY and API_BIBLE_${translation}_ID to .env (or enter them in Settings) to load ${translation}.`,
+        });
+      }
+
+      const url =
+        `https://rest.api.bible/v1/bibles/${encodeURIComponent(bibleId)}/chapters/${bookId}.${chapter}` +
+        '?content-type=text&include-notes=false&include-titles=false&include-chapter-numbers=false&include-verse-numbers=true';
+      const r = await fetch(url, { headers: { 'api-key': apiBibleKey } });
+      if (!r.ok) {
+        return res.status(502).json({ error: `API.Bible returned HTTP ${r.status}` });
+      }
+      const data = await r.json();
+      const verses = parseBracketedVerses(String(data?.data?.content || ''));
+      return res.json({
+        translation,
+        bookId,
+        bookName,
+        chapter,
+        reference,
+        verses,
+        copyright: data?.data?.copyright || translation,
+      });
+    }
+
+    // --- NET (labs.bible.org, no key required) ---
+    if (translation === 'NET') {
+      const netBookName = bookId === 'SNG' ? 'Song of Songs' : bookName;
+      const netPassage = `${netBookName} ${chapter}`;
+      const url = `https://labs.bible.org/api/?passage=${encodeURIComponent(netPassage)}&type=json&formatting=plain`;
+      const r = await fetch(url);
+      if (!r.ok) {
+        return res.status(502).json({ error: `NET API returned HTTP ${r.status}` });
+      }
+      const data = await r.json();
+      const verses = Array.isArray(data)
+        ? data
+            .map((v) => ({
+              verse: Number(v.verse),
+              text: decodeHtmlEntities(v.text),
+            }))
+            .filter((v) => Number.isInteger(v.verse) && v.verse >= 1 && v.text)
+        : [];
+      return res.json({
+        translation: 'NET',
+        bookId,
+        bookName,
+        chapter,
+        reference,
+        verses,
+        copyright: 'NET Bible® copyright ©1996-2017 by Biblical Studies Press, L.L.C.',
+      });
+    }
+
+    // --- KJV (optional API.Bible override, otherwise built-in bible-api.com) ---
+    if (translation === 'KJV') {
+      const apiBibleKey = String(
+        req.headers['x-api-bible-key'] || process.env.API_BIBLE_KEY || ''
+      ).trim();
+      const kjvId = String(req.headers['x-api-bible-id'] || envIds.KJV || '').trim();
+
+      if (apiBibleKey && kjvId) {
+        const url =
+          `https://rest.api.bible/v1/bibles/${encodeURIComponent(kjvId)}/chapters/${bookId}.${chapter}` +
+          '?content-type=text&include-notes=false&include-titles=false&include-chapter-numbers=false&include-verse-numbers=true';
+        const r = await fetch(url, { headers: { 'api-key': apiBibleKey } });
+        if (r.ok) {
+          const data = await r.json();
+          const verses = parseBracketedVerses(String(data?.data?.content || ''));
+          if (verses.length > 0) {
+            return res.json({
+              translation: 'KJV',
+              bookId,
+              bookName,
+              chapter,
+              reference,
+              verses,
+              copyright: data?.data?.copyright || 'Public Domain (KJV)',
+            });
+          }
+        }
+      }
+
+      const r = await fetch(
+        `https://bible-api.com/${encodeURIComponent(reference)}?translation=kjv`
+      );
+      if (!r.ok) {
+        return res.status(502).json({ error: `KJV API returned HTTP ${r.status}` });
+      }
+      const data = await r.json();
+      const verses = Array.isArray(data.verses)
+        ? data.verses.map((v) => ({
+            verse: Number(v.verse),
+            text: String(v.text || '').replace(/\s+/g, ' ').trim(),
+          }))
+        : [];
+      return res.json({
+        translation: 'KJV',
+        bookId,
+        bookName,
+        chapter,
+        reference: data.reference || reference,
+        verses,
+        copyright: 'Public Domain (King James Version)',
+      });
+    }
+
+    return res.status(400).json({ error: `Unsupported translation: ${translation}` });
+  } catch (err) {
+    console.error(`Bible API error (${translation} ${reference}):`, err.message);
+    return res.status(502).json({ error: 'Unable to fetch chapter from scripture provider' });
+  }
+});
+
+// Serve static Vite production build (includes public/manifest.json & public/icon.svg)
+const distDir = path.join(__dirname, 'dist');
+if (fs.existsSync(distDir)) {
+  app.use(express.static(distDir));
+  app.get('*', (req, res, next) => {
+    if (req.path.startsWith('/api')) return next();
+    res.sendFile(path.join(distDir, 'index.html'));
+  });
+}
+
+function startServer(options = {}) {
+  if (options.dataDir) {
+    setDataDir(options.dataDir);
+  }
+  const listenPort = options.port !== undefined ? Number(options.port) : PORT;
+  const listenHost = options.host || '0.0.0.0';
+
+  return new Promise((resolve, reject) => {
+    const server = app.listen(listenPort, listenHost, () => {
+      const addr = server.address();
+      const actualPort = typeof addr === 'object' && addr ? addr.port : listenPort;
+      if (!options.silent) {
+        const info = getNetworkInfo(actualPort);
+        console.log('');
+        console.log('====================================================');
+        console.log('   Daily Bible Reading & Tracker is LIVE');
+        console.log('====================================================');
+        console.log(`   Local Access:          ${info.localUrl}`);
+        if (info.lanUrl) {
+          console.log(`   LAN:                   ${info.lanUrl}`);
+        }
+        if (info.tailscaleUrl) {
+          console.log(`   Tailscale:             ${info.tailscaleUrl}`);
+        }
+        console.log('====================================================');
+        console.log('');
+      }
+      resolve({ server, port: actualPort, url: `http://${listenHost === '0.0.0.0' ? 'localhost' : listenHost}:${actualPort}` });
+    });
+    server.on('error', reject);
+  });
+}
+
+if (require.main === module) {
+  startServer();
+}
+
+module.exports = { app, startServer };

@@ -1,0 +1,679 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { BookTracker } from './components/BookTracker';
+import { Dashboard } from './components/Dashboard';
+import { Navigation } from './components/Navigation';
+import { Reader } from './components/Reader';
+import { Settings } from './components/Settings';
+import { StudyHub } from './components/StudyHub';
+import { VerseCardModal, type VerseCardTarget } from './components/VerseCardModal';
+import { chapterKey, getBookById } from './data/bibleBooks';
+import {
+  DEFAULT_PROFILES,
+  apiUrl,
+  cancelAndFlushPendingSync,
+  createInitialState,
+  createProfile,
+  deleteProfile,
+  fetchProfiles,
+  fetchServerState,
+  getActiveProfileId,
+  loadLocalState,
+  pushServerStateNow,
+  saveLocalState,
+  scheduleServerSync,
+  setActiveProfileId,
+  updateProfile,
+} from './services/storage';
+import type {
+  ApiKeyConfig,
+  AppPreferences,
+  AppState,
+  AppView,
+  ChapterProgress,
+  HighlightColor,
+  PrayerItem,
+  ProfileColor,
+  ProfileSummary,
+} from './types/bible';
+import {
+  calculateCompletionStats,
+  calculateReadingStreak,
+  calculateYearlyStats,
+  toLocalDateString,
+} from './utils/dateStats';
+import { calculatePace, getReadingForDay } from './utils/readingPlans';
+
+export function App() {
+  const [profiles, setProfiles] = useState<ProfileSummary[]>(DEFAULT_PROFILES);
+  const [activeProfileId, setActiveProfileIdState] = useState<string>(() => getActiveProfileId());
+  const [state, setState] = useState<AppState>(() => loadLocalState(getActiveProfileId()));
+  const [activeView, setActiveView] = useState<AppView>('dashboard');
+  const [previousView, setPreviousView] = useState<AppView>('dashboard');
+  const [focusVerse, setFocusVerse] = useState<number | null>(null);
+  const [verseCardTarget, setVerseCardTarget] = useState<VerseCardTarget | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+
+  const notify = useCallback((message: string) => {
+    setToast(message);
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = window.setTimeout(() => setToast(null), 2600);
+    return () => window.clearTimeout(t);
+  }, [toast]);
+
+  // Apply Dark / Light theme class & color-scheme on <html>
+  useEffect(() => {
+    const root = document.documentElement;
+    if (state.preferences.theme === 'dark') {
+      root.classList.add('dark');
+      root.style.colorScheme = 'dark';
+    } else {
+      root.classList.remove('dark');
+      root.style.colorScheme = 'light';
+    }
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', state.preferences.theme === 'dark' ? '#0b0f19' : '#f8fafc');
+    }
+  }, [state.preferences.theme]);
+
+  const refreshProfiles = useCallback(async () => {
+    const list = await fetchProfiles();
+    setProfiles(list);
+    return list;
+  }, []);
+
+  // Load profile list & sync active profile from server
+  useEffect(() => {
+    let active = true;
+    fetchProfiles().then((list) => {
+      if (!active) return;
+      setProfiles(list);
+      if (!list.some((p) => p.id === activeProfileId)) {
+        const fallback = list[0]?.id ?? 'default';
+        setActiveProfileId(fallback);
+        setActiveProfileIdState(fallback);
+      }
+    });
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const profileId = activeProfileId;
+    fetchServerState(profileId).then((serverState) => {
+      if (!active || !serverState) return;
+      setState((local) => {
+        const localTime = Date.parse(local.updatedAt || '') || 0;
+        const serverTime = Date.parse(serverState.updatedAt || '') || 0;
+        const localCount = Object.keys(local.chapters).length;
+        const serverCount = Object.keys(serverState.chapters).length;
+
+        if (serverTime > localTime || (localCount === 0 && serverCount > 0)) {
+          saveLocalState(serverState, profileId);
+          return serverState;
+        }
+        if (localTime > serverTime && localCount > 0) {
+          scheduleServerSync(local, profileId);
+        }
+        return local;
+      });
+    });
+    return () => {
+      active = false;
+    };
+  }, [activeProfileId]);
+
+  const commitState = useCallback(
+    (updater: (prev: AppState) => AppState) => {
+      setState((prev) => {
+        const next: AppState = {
+          ...updater(prev),
+          updatedAt: new Date().toISOString(),
+        };
+        saveLocalState(next, activeProfileId);
+        scheduleServerSync(next, activeProfileId);
+        return next;
+      });
+    },
+    [activeProfileId]
+  );
+
+  const handleSelectProfile = useCallback(
+    (nextId: string) => {
+      if (nextId === activeProfileId) return;
+      cancelAndFlushPendingSync();
+      setActiveProfileId(nextId);
+      setActiveProfileIdState(nextId);
+      setState(loadLocalState(nextId));
+      setFocusVerse(null);
+      const targetName = profiles.find((p) => p.id === nextId)?.name;
+      if (targetName) notify(`Switched to ${targetName}`);
+      fetchProfiles().then(setProfiles);
+    },
+    [activeProfileId, profiles, notify]
+  );
+
+  const handleCreateProfile = useCallback(
+    async (name: string, color: ProfileColor) => {
+      const created = await createProfile(name, color);
+      if (created) {
+        await refreshProfiles();
+        handleSelectProfile(created.id);
+        notify(`Created profile "${created.name}"`);
+      } else {
+        notify('Unable to create profile while offline.');
+      }
+    },
+    [refreshProfiles, handleSelectProfile, notify]
+  );
+
+  const handleRenameProfile = useCallback(
+    async (id: string, name: string, color: ProfileColor) => {
+      const updated = await updateProfile(id, { name, color });
+      if (updated) {
+        await refreshProfiles();
+        notify(`Updated profile "${updated.name}"`);
+      } else {
+        notify('Unable to update profile while offline.');
+      }
+    },
+    [refreshProfiles, notify]
+  );
+
+  const handleDeleteProfile = useCallback(
+    async (id: string) => {
+      if (profiles.length <= 1) return;
+      const target = profiles.find((p) => p.id === id);
+      const ok = await deleteProfile(id);
+      if (ok) {
+        const list = await refreshProfiles();
+        if (id === activeProfileId && list[0]) {
+          setActiveProfileId(list[0].id);
+          setActiveProfileIdState(list[0].id);
+          setState(loadLocalState(list[0].id));
+        }
+        notify(`Deleted profile "${target?.name ?? ''}"`);
+      } else {
+        notify('Could not delete profile.');
+      }
+    },
+    [profiles, activeProfileId, refreshProfiles, notify]
+  );
+
+  const updatePreferences = useCallback(
+    (partial: Partial<AppPreferences>) => {
+      commitState((prev) => ({
+        ...prev,
+        preferences: { ...prev.preferences, ...partial },
+      }));
+    },
+    [commitState]
+  );
+
+  const updateApiKeys = useCallback(
+    (partial: Partial<ApiKeyConfig>) => {
+      commitState((prev) => ({
+        ...prev,
+        preferences: {
+          ...prev.preferences,
+          apiKeys: { ...prev.preferences.apiKeys, ...partial },
+        },
+      }));
+    },
+    [commitState]
+  );
+
+  const toggleTheme = useCallback(() => {
+    updatePreferences({ theme: state.preferences.theme === 'dark' ? 'light' : 'dark' });
+  }, [state.preferences.theme, updatePreferences]);
+
+  const handleOpenChapter = useCallback(
+    (bookId: string, chapter: number, verse?: number | null) => {
+      if (activeView !== 'reader') {
+        setPreviousView(activeView);
+      }
+      setFocusVerse(verse ?? null);
+      commitState((prev) => ({
+        ...prev,
+        lastOpened: { bookId, chapter },
+      }));
+      setActiveView('reader');
+    },
+    [activeView, commitState]
+  );
+
+  const handleToggleChapter = useCallback(
+    (bookId: string, chapter: number) => {
+      const key = chapterKey(bookId, chapter);
+      const book = getBookById(bookId);
+      commitState((prev) => {
+        const current = prev.chapters[key];
+        const nextCompleted = !current?.completed;
+        const nextChapters = { ...prev.chapters };
+        if (nextCompleted) {
+          nextChapters[key] = {
+            ...current,
+            completed: true,
+            dateRead: current?.dateRead || toLocalDateString(),
+          };
+        } else if (current?.note && current.note.trim().length > 0) {
+          nextChapters[key] = {
+            ...current,
+            completed: false,
+            dateRead: undefined,
+          };
+        } else {
+          delete nextChapters[key];
+        }
+        return { ...prev, chapters: nextChapters };
+      });
+      if (book) {
+        const wasDone = Boolean(state.chapters[key]?.completed);
+        notify(
+          wasDone
+            ? `Unmarked ${book.shortName} ${chapter}`
+            : `Completed ${book.shortName} ${chapter}`
+        );
+      }
+    },
+    [commitState, notify, state.chapters]
+  );
+
+  const handleMarkMultipleComplete = useCallback(
+    (items: { bookId: string; chapter: number }[]) => {
+      const today = toLocalDateString();
+      commitState((prev) => {
+        const nextChapters = { ...prev.chapters };
+        for (const item of items) {
+          const key = chapterKey(item.bookId, item.chapter);
+          nextChapters[key] = {
+            ...nextChapters[key],
+            completed: true,
+            dateRead: nextChapters[key]?.dateRead || today,
+          };
+        }
+        return { ...prev, chapters: nextChapters };
+      });
+      notify(`Marked ${items.length} chapter${items.length === 1 ? '' : 's'} complete`);
+    },
+    [commitState, notify]
+  );
+
+  const handleUpdateChapterDetails = useCallback(
+    (bookId: string, chapter: number, updates: Partial<ChapterProgress>) => {
+      const key = chapterKey(bookId, chapter);
+      commitState((prev) => {
+        const current = prev.chapters[key] ?? { completed: false };
+        const merged: ChapterProgress = { ...current, ...updates };
+        const nextChapters = { ...prev.chapters };
+        if (merged.completed || merged.dateRead || (merged.note && merged.note.trim().length > 0)) {
+          nextChapters[key] = merged;
+        } else {
+          delete nextChapters[key];
+        }
+        return { ...prev, chapters: nextChapters };
+      });
+    },
+    [commitState]
+  );
+
+  const handleMarkBookComplete = useCallback(
+    (bookId: string) => {
+      const book = getBookById(bookId);
+      if (!book) return;
+      const today = toLocalDateString();
+      commitState((prev) => {
+        const nextChapters = { ...prev.chapters };
+        for (let ch = 1; ch <= book.chapters; ch++) {
+          const key = chapterKey(book.id, ch);
+          nextChapters[key] = {
+            ...nextChapters[key],
+            completed: true,
+            dateRead: nextChapters[key]?.dateRead || today,
+          };
+        }
+        return { ...prev, chapters: nextChapters };
+      });
+      notify(`Marked all of ${book.name} complete`);
+    },
+    [commitState, notify]
+  );
+
+  const handleResetBook = useCallback(
+    (bookId: string) => {
+      const book = getBookById(bookId);
+      if (!book) return;
+      commitState((prev) => {
+        const nextChapters = { ...prev.chapters };
+        for (let ch = 1; ch <= book.chapters; ch++) {
+          delete nextChapters[chapterKey(book.id, ch)];
+        }
+        return { ...prev, chapters: nextChapters };
+      });
+      notify(`Reset progress for ${book.name}`);
+    },
+    [commitState, notify]
+  );
+
+  const handleSetVerseAnnotation = useCallback(
+    (key: string, updates: { highlight?: HighlightColor | null; bookmarked?: boolean }) => {
+      commitState((prev) => {
+        const current = prev.annotations[key];
+        const nextHighlight =
+          updates.highlight === null
+            ? undefined
+            : updates.highlight !== undefined
+              ? updates.highlight
+              : current?.highlight;
+        const nextBookmarked =
+          updates.bookmarked !== undefined ? updates.bookmarked : Boolean(current?.bookmarked);
+        const nextAnnotations = { ...prev.annotations };
+        if (!nextHighlight && !nextBookmarked) {
+          delete nextAnnotations[key];
+        } else {
+          nextAnnotations[key] = {
+            highlight: nextHighlight,
+            bookmarked: nextBookmarked,
+            updatedAt: new Date().toISOString(),
+          };
+        }
+        return { ...prev, annotations: nextAnnotations };
+      });
+    },
+    [commitState]
+  );
+
+  const handleRemoveAnnotation = useCallback(
+    (key: string) => {
+      commitState((prev) => {
+        const next = { ...prev.annotations };
+        delete next[key];
+        return { ...prev, annotations: next };
+      });
+      notify('Removed highlight/bookmark');
+    },
+    [commitState, notify]
+  );
+
+  const handleAddPrayer = useCallback(
+    (input: Omit<PrayerItem, 'id' | 'createdAt' | 'status'>) => {
+      const newItem: PrayerItem = {
+        ...input,
+        id: `pr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        status: 'active',
+        createdAt: new Date().toISOString(),
+      };
+      commitState((prev) => ({
+        ...prev,
+        prayers: [newItem, ...prev.prayers],
+      }));
+    },
+    [commitState]
+  );
+
+  const handleAddPrayerFromVerse = useCallback(
+    (ref: { bookId: string; bookName: string; chapter: number; verse: number; text: string }) => {
+      handleAddPrayer({
+        title: `Pray through ${ref.bookName} ${ref.chapter}:${ref.verse}`,
+        body: `"${ref.text}"`,
+        reference: { bookId: ref.bookId, chapter: ref.chapter, verse: ref.verse },
+      });
+      notify(`Saved ${ref.bookName} ${ref.chapter}:${ref.verse} to Prayer Journal`);
+    },
+    [handleAddPrayer, notify]
+  );
+
+  const handleTogglePrayerAnswered = useCallback(
+    (id: string) => {
+      commitState((prev) => ({
+        ...prev,
+        prayers: prev.prayers.map((p) => {
+          if (p.id !== id) return p;
+          const nextStatus = p.status === 'answered' ? 'active' : 'answered';
+          return {
+            ...p,
+            status: nextStatus,
+            answeredAt: nextStatus === 'answered' ? new Date().toISOString() : undefined,
+          };
+        }),
+      }));
+    },
+    [commitState]
+  );
+
+  const handleDeletePrayer = useCallback(
+    (id: string) => {
+      commitState((prev) => ({
+        ...prev,
+        prayers: prev.prayers.filter((p) => p.id !== id),
+      }));
+      notify('Prayer removed');
+    },
+    [commitState, notify]
+  );
+
+  const handleReplaceState = useCallback(
+    (newState: AppState, message: string) => {
+      saveLocalState(newState, activeProfileId);
+      setState(newState);
+      pushServerStateNow(newState, activeProfileId).catch(() => {});
+      notify(message);
+    },
+    [activeProfileId, notify]
+  );
+
+  const handleResetAll = useCallback(() => {
+    const fresh: AppState = {
+      ...createInitialState(),
+      preferences: {
+        ...createInitialState().preferences,
+        theme: state.preferences.theme,
+      },
+      updatedAt: new Date().toISOString(),
+    };
+    saveLocalState(fresh, activeProfileId);
+    setState(fresh);
+    fetch(apiUrl(`/api/reset?profileId=${encodeURIComponent(activeProfileId)}`), { method: 'POST' }).catch(
+      () => {}
+    );
+    notify('Profile progress reset to defaults.');
+  }, [activeProfileId, state.preferences.theme, notify]);
+
+  // Derived metrics
+  const yearlyStats = useMemo(
+    () => calculateYearlyStats(state.preferences.startDate),
+    [state.preferences.startDate]
+  );
+  const completion = useMemo(
+    () => calculateCompletionStats(state.chapters),
+    [state.chapters]
+  );
+  const streak = useMemo(
+    () => calculateReadingStreak(state.chapters),
+    [state.chapters]
+  );
+  const pace = useMemo(
+    () =>
+      calculatePace(
+        state.preferences.plan,
+        yearlyStats,
+        completion.totalRead,
+        state.chapters,
+        state.preferences.catchUp
+      ),
+    [
+      state.preferences.plan,
+      yearlyStats,
+      completion.totalRead,
+      state.chapters,
+      state.preferences.catchUp,
+    ]
+  );
+  const todayAssignment = useMemo(
+    () =>
+      getReadingForDay(
+        state.preferences.plan,
+        yearlyStats,
+        state.chapters,
+        state.lastOpened,
+        state.preferences.catchUp
+      ),
+    [
+      state.preferences.plan,
+      yearlyStats,
+      state.chapters,
+      state.lastOpened,
+      state.preferences.catchUp,
+    ]
+  );
+
+  const readerChapterKey = chapterKey(state.lastOpened.bookId, state.lastOpened.chapter);
+
+  return (
+    <div className="min-h-screen bg-slate-50 dark:bg-[#0b0f19] text-slate-900 dark:text-slate-100 transition-colors">
+      <Navigation
+        activeView={activeView}
+        onSelectView={(v) => {
+          setFocusVerse(null);
+          setActiveView(v);
+        }}
+        theme={state.preferences.theme}
+        onToggleTheme={toggleTheme}
+        totalRead={completion.totalRead}
+        totalChapters={completion.totalChapters}
+        percentComplete={completion.percentComplete}
+        streak={streak.currentStreak}
+        profiles={profiles}
+        activeProfileId={activeProfileId}
+        onSelectProfile={handleSelectProfile}
+        onCreateProfile={handleCreateProfile}
+      />
+
+      <div className="md:pl-64 pb-20 md:pb-0">
+        {activeView === 'dashboard' && (
+          <Dashboard
+            preferences={state.preferences}
+            yearlyStats={yearlyStats}
+            completion={completion}
+            streak={streak}
+            pace={pace}
+            todayAssignment={todayAssignment}
+            chapters={state.chapters}
+            annotations={state.annotations}
+            lastOpened={state.lastOpened}
+            profiles={profiles}
+            activeProfileId={activeProfileId}
+            onSelectProfile={handleSelectProfile}
+            onCreateProfile={handleCreateProfile}
+            onOpenChapter={handleOpenChapter}
+            onToggleChapter={handleToggleChapter}
+            onMarkMultipleComplete={handleMarkMultipleComplete}
+            onChangeStartDate={(startDate) => updatePreferences({ startDate })}
+            onUpdateCatchUp={(mode) => updatePreferences({ catchUp: { mode } })}
+            onOpenBooks={() => setActiveView('books')}
+            onOpenVerseCard={setVerseCardTarget}
+            onToggleTheme={toggleTheme}
+            onNotify={notify}
+          />
+        )}
+
+        {activeView === 'books' && (
+          <BookTracker
+            chapters={state.chapters}
+            onOpenChapter={handleOpenChapter}
+            onToggleChapter={handleToggleChapter}
+            onUpdateChapterDetails={handleUpdateChapterDetails}
+            onMarkBookComplete={handleMarkBookComplete}
+            onResetBook={handleResetBook}
+          />
+        )}
+
+        {activeView === 'reader' && (
+          <Reader
+            bookId={state.lastOpened.bookId}
+            chapter={state.lastOpened.chapter}
+            focusVerse={focusVerse}
+            preferences={state.preferences}
+            chapterProgress={state.chapters[readerChapterKey] ?? { completed: false }}
+            annotations={state.annotations}
+            onNavigateChapter={(b, c, v) => {
+              setFocusVerse(v ?? null);
+              commitState((prev) => ({ ...prev, lastOpened: { bookId: b, chapter: c } }));
+            }}
+            onBack={() => {
+              setFocusVerse(null);
+              setActiveView(previousView === 'reader' ? 'dashboard' : previousView);
+            }}
+            onOpenSettings={() => setActiveView('settings')}
+            onUpdatePreferences={updatePreferences}
+            onToggleChapterComplete={handleToggleChapter}
+            onUpdateChapterDetails={handleUpdateChapterDetails}
+            onSetVerseAnnotation={handleSetVerseAnnotation}
+            onAddPrayerFromVerse={handleAddPrayerFromVerse}
+            onOpenVerseCard={setVerseCardTarget}
+            onNotify={notify}
+          />
+        )}
+
+        {activeView === 'study' && (
+          <StudyHub
+            preferences={state.preferences}
+            chapters={state.chapters}
+            annotations={state.annotations}
+            prayers={state.prayers}
+            onOpenPassage={(b, c, v) => handleOpenChapter(b, c, v ?? null)}
+            onUpdateChapterNote={(b, c, note) => handleUpdateChapterDetails(b, c, { note })}
+            onRemoveAnnotation={handleRemoveAnnotation}
+            onAddPrayer={handleAddPrayer}
+            onTogglePrayerAnswered={handleTogglePrayerAnswered}
+            onDeletePrayer={handleDeletePrayer}
+            onNotify={notify}
+          />
+        )}
+
+        {activeView === 'settings' && (
+          <Settings
+            state={state}
+            profiles={profiles}
+            activeProfileId={activeProfileId}
+            onSelectProfile={handleSelectProfile}
+            onCreateProfile={handleCreateProfile}
+            onRenameProfile={handleRenameProfile}
+            onDeleteProfile={handleDeleteProfile}
+            onUpdatePreferences={updatePreferences}
+            onUpdateApiKeys={updateApiKeys}
+            onReplaceState={handleReplaceState}
+            onResetAll={handleResetAll}
+            onNotify={notify}
+          />
+        )}
+      </div>
+
+      {verseCardTarget && (
+        <VerseCardModal
+          target={verseCardTarget}
+          onClose={() => setVerseCardTarget(null)}
+          onNotify={notify}
+        />
+      )}
+
+      {/* Subtle Toast Notification */}
+      {toast && (
+        <div
+          role="status"
+          className="fixed bottom-20 md:bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-full bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-semibold shadow-xl pointer-events-none"
+        >
+          {toast}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default App;

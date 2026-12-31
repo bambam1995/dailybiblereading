@@ -1,0 +1,17 @@
+node_modules/
+dist/
+release/
+.env
+.env.*
+!.env.example
+data/
+*.zip
+*.keystore
+*.jks
+deploy_to_pi.*
+create_pi_bundle.bat
+setup-pi.sh
+start_app.bat
+android/app/build/
+android/.gradle/
+android/local.properties

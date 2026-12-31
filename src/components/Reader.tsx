@@ -1,0 +1,955 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  ArrowLeft,
+  Bookmark,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Columns2,
+  Copy,
+  GitBranch,
+  Headphones,
+  Heart,
+  Image as ImageIcon,
+  KeyRound,
+  Loader2,
+  RefreshCw,
+  Settings as SettingsIcon,
+  Type,
+  WifiOff,
+} from 'lucide-react';
+import {
+  BIBLE_BOOKS,
+  chapterKey,
+  getBookById,
+  getNextChapter,
+  getPrevChapter,
+  verseKey,
+} from '../data/bibleBooks';
+import { getCrossReferences } from '../data/crossReferences';
+import { TRANSLATIONS, fetchChapter } from '../services/bibleApi';
+import type {
+  AppPreferences,
+  ChapterContent,
+  ChapterProgress,
+  FontSize,
+  HighlightColor,
+  TranslationCode,
+  VerseAnnotation,
+} from '../types/bible';
+import { AudioPlayerBar } from './AudioPlayerBar';
+import type { VerseCardTarget } from './VerseCardModal';
+
+interface ReaderProps {
+  bookId: string;
+  chapter: number;
+  focusVerse?: number | null;
+  preferences: AppPreferences;
+  chapterProgress: ChapterProgress;
+  annotations: Record<string, VerseAnnotation>;
+  onNavigateChapter: (bookId: string, chapter: number, verse?: number | null) => void;
+  onBack: () => void;
+  onOpenSettings: () => void;
+  onUpdatePreferences: (partial: Partial<AppPreferences>) => void;
+  onToggleChapterComplete: (bookId: string, chapter: number) => void;
+  onUpdateChapterDetails: (
+    bookId: string,
+    chapter: number,
+    updates: Partial<ChapterProgress>
+  ) => void;
+  onSetVerseAnnotation: (
+    key: string,
+    updates: { highlight?: HighlightColor | null; bookmarked?: boolean }
+  ) => void;
+  onAddPrayerFromVerse: (ref: {
+    bookId: string;
+    bookName: string;
+    chapter: number;
+    verse: number;
+    text: string;
+  }) => void;
+  onOpenVerseCard: (target: VerseCardTarget) => void;
+  onNotify: (message: string) => void;
+}
+
+const HIGHLIGHT_CLASSES: Record<HighlightColor, string> = {
+  amber: 'bg-amber-500/20 dark:bg-amber-500/20 rounded-lg px-2 py-1 -mx-2',
+  emerald: 'bg-emerald-500/18 dark:bg-emerald-500/20 rounded-lg px-2 py-1 -mx-2',
+  sky: 'bg-sky-500/18 dark:bg-sky-500/20 rounded-lg px-2 py-1 -mx-2',
+  rose: 'bg-rose-500/18 dark:bg-rose-500/20 rounded-lg px-2 py-1 -mx-2',
+};
+
+const FONT_SIZE_CLASSES: Record<FontSize, string> = {
+  sm: 'text-[15px] leading-[1.75]',
+  md: 'text-[17px] leading-[1.82]',
+  lg: 'text-[19px] leading-[1.85]',
+  xl: 'text-[22px] leading-[1.88]',
+};
+
+const HIGHLIGHT_DOTS: { color: HighlightColor; label: string; bg: string }[] = [
+  { color: 'amber', label: 'Amber', bg: 'bg-amber-400' },
+  { color: 'emerald', label: 'Emerald', bg: 'bg-emerald-400' },
+  { color: 'sky', label: 'Sky', bg: 'bg-sky-400' },
+  { color: 'rose', label: 'Rose', bg: 'bg-rose-400' },
+];
+
+export const Reader: React.FC<ReaderProps> = ({
+  bookId,
+  chapter,
+  focusVerse,
+  preferences,
+  chapterProgress,
+  annotations,
+  onNavigateChapter,
+  onBack,
+  onOpenSettings,
+  onUpdatePreferences,
+  onToggleChapterComplete,
+  onUpdateChapterDetails,
+  onSetVerseAnnotation,
+  onAddPrayerFromVerse,
+  onOpenVerseCard,
+  onNotify,
+}) => {
+  const book = getBookById(bookId) ?? BIBLE_BOOKS[0];
+  const prevRef = getPrevChapter(book.id, chapter);
+  const nextRef = getNextChapter(book.id, chapter);
+
+  const [primaryContent, setPrimaryContent] = useState<ChapterContent | null>(null);
+  const [secondaryContent, setSecondaryContent] = useState<ChapterContent | null>(null);
+  const [loadingPrimary, setLoadingPrimary] = useState(true);
+  const [loadingSecondary, setLoadingSecondary] = useState(false);
+  const [selectedVerse, setSelectedVerse] = useState<number | null>(null);
+  const [showCrossRefsFor, setShowCrossRefsFor] = useState<number | null>(null);
+  const [showTypeMenu, setShowTypeMenu] = useState(false);
+  const [showAudio, setShowAudio] = useState(false);
+  const [activeSpokenVerse, setActiveSpokenVerse] = useState<number | null>(null);
+  const [pulsingVerse, setPulsingVerse] = useState<number | null>(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
+
+  // Load primary chapter
+  useEffect(() => {
+    let cancelled = false;
+    setLoadingPrimary(true);
+    setSelectedVerse(null);
+    setShowCrossRefsFor(null);
+    fetchChapter(
+      preferences.translation,
+      book.id,
+      chapter,
+      preferences.apiKeys,
+      reloadNonce > 0 ? { forceRefresh: true } : undefined
+    ).then((res) => {
+      if (!cancelled) {
+        setPrimaryContent(res);
+        setLoadingPrimary(false);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [book.id, chapter, preferences.translation, preferences.apiKeys, reloadNonce]);
+
+  // Load secondary chapter when Compare Mode is enabled
+  useEffect(() => {
+    if (!preferences.compareEnabled) {
+      setSecondaryContent(null);
+      return;
+    }
+    let cancelled = false;
+    setLoadingSecondary(true);
+    fetchChapter(
+      preferences.compareTranslation,
+      book.id,
+      chapter,
+      preferences.apiKeys,
+      reloadNonce > 0 ? { forceRefresh: true } : undefined
+    ).then((res) => {
+      if (!cancelled) {
+        setSecondaryContent(res);
+        setLoadingSecondary(false);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    book.id,
+    chapter,
+    preferences.compareEnabled,
+    preferences.compareTranslation,
+    preferences.apiKeys,
+    reloadNonce,
+  ]);
+
+  // Scroll to focused verse or top on chapter change
+  useEffect(() => {
+    if (focusVerse && !loadingPrimary && primaryContent?.verses.length) {
+      const el = document.querySelector(`[data-verse="${focusVerse}"]`);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        setPulsingVerse(focusVerse);
+        setSelectedVerse(focusVerse);
+        const timer = window.setTimeout(() => setPulsingVerse(null), 2600);
+        return () => window.clearTimeout(timer);
+      }
+    } else if (!focusVerse) {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }, [book.id, chapter, focusVerse, loadingPrimary, primaryContent]);
+
+  // Desktop keyboard arrow shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable) {
+        return;
+      }
+      if (e.key === 'ArrowLeft' && prevRef) {
+        e.preventDefault();
+        onNavigateChapter(prevRef.bookId, prevRef.chapter, null);
+      } else if (e.key === 'ArrowRight' && nextRef) {
+        e.preventDefault();
+        onNavigateChapter(nextRef.bookId, nextRef.chapter, null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [prevRef, nextRef, onNavigateChapter]);
+
+  const fontClass = preferences.fontFamily === 'serif' ? 'font-serif' : 'font-sans';
+  const sizeClass = FONT_SIZE_CLASSES[preferences.fontSize];
+
+  const mergedVerseNumbers = useMemo(() => {
+    const set = new Set<number>();
+    primaryContent?.verses.forEach((v) => set.add(v.verse));
+    secondaryContent?.verses.forEach((v) => set.add(v.verse));
+    return Array.from(set).sort((a, b) => a - b);
+  }, [primaryContent, secondaryContent]);
+
+  const primaryVerseMap = useMemo(
+    () => new Map((primaryContent?.verses ?? []).map((v) => [v.verse, v.text])),
+    [primaryContent]
+  );
+  const secondaryVerseMap = useMemo(
+    () => new Map((secondaryContent?.verses ?? []).map((v) => [v.verse, v.text])),
+    [secondaryContent]
+  );
+
+  const handleCopyVerse = (verseNum: number, text: string, tr: TranslationCode) => {
+    const formatted = `${book.name} ${chapter}:${verseNum} (${tr})\n"${text}"`;
+    navigator.clipboard?.writeText(formatted).then(
+      () => onNotify(`Copied ${book.shortName} ${chapter}:${verseNum}`),
+      () => onNotify('Could not copy to clipboard')
+    );
+  };
+
+  const renderFallbackState = (content: ChapterContent) => {
+    if (content.source === 'needs-key') {
+      return (
+        <div className="rounded-2xl bg-slate-50 dark:bg-[#1e293b]/80 border border-slate-200 dark:border-slate-700 p-6 sm:p-8 text-center space-y-3">
+          <div className="w-11 h-11 rounded-2xl bg-amber-500/15 text-amber-600 dark:text-amber-400 flex items-center justify-center mx-auto">
+            <KeyRound className="w-5 h-5" />
+          </div>
+          <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+            {content.translation} API Key Needed
+          </h3>
+          <p className="text-sm text-slate-600 dark:text-slate-400 max-w-md mx-auto leading-relaxed">
+            {content.message}
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm font-medium bg-slate-900 dark:bg-slate-700 text-white hover:bg-slate-800 dark:hover:bg-slate-600 transition-colors"
+            >
+              <SettingsIcon className="w-4 h-4" />
+              Open API Settings
+            </button>
+            <button
+              type="button"
+              onClick={() => onUpdatePreferences({ translation: 'KJV' })}
+              className="px-4 py-2 rounded-xl text-sm font-medium bg-emerald-600 hover:bg-emerald-500 text-white transition-colors"
+            >
+              Switch to KJV
+            </button>
+            <button
+              type="button"
+              onClick={() => onUpdatePreferences({ translation: 'NET' })}
+              className="px-4 py-2 rounded-xl text-sm font-medium bg-sky-600 hover:bg-sky-500 text-white transition-colors"
+            >
+              Switch to NET
+            </button>
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <div className="rounded-2xl bg-slate-50 dark:bg-[#1e293b]/80 border border-slate-200 dark:border-slate-700 p-6 sm:p-8 text-center space-y-3">
+        <div className="w-11 h-11 rounded-2xl bg-slate-200 dark:bg-slate-700 text-slate-500 dark:text-slate-300 flex items-center justify-center mx-auto">
+          <WifiOff className="w-5 h-5" />
+        </div>
+        <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+          Chapter Unavailable
+        </h3>
+        <p className="text-sm text-slate-600 dark:text-slate-400 max-w-md mx-auto">
+          {content.message || `Could not load ${content.reference} (${content.translation}).`}
+        </p>
+        <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+          <button
+            type="button"
+            onClick={() => setReloadNonce((n) => n + 1)}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm font-medium bg-slate-800 hover:bg-slate-700 text-white transition-colors"
+          >
+            <RefreshCw className="w-4 h-4" />
+            Retry
+          </button>
+          {content.translation !== 'KJV' && (
+            <button
+              type="button"
+              onClick={() => onUpdatePreferences({ translation: 'KJV' })}
+              className="px-4 py-2 rounded-xl text-sm font-medium bg-emerald-600 hover:bg-emerald-500 text-white transition-colors"
+            >
+              Try KJV
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  const renderVerseColumn = (content: ChapterContent, isLoading: boolean, allowActions: boolean) => {
+    if (isLoading) {
+      return (
+        <div className="py-16 flex flex-col items-center justify-center gap-3 text-slate-400">
+          <Loader2 className="w-6 h-6 animate-spin text-emerald-500" />
+          <span className="text-sm">Loading {content?.translation ?? ''}…</span>
+        </div>
+      );
+    }
+
+    if (content.verses.length === 0) {
+      return renderFallbackState(content);
+    }
+
+    return (
+      <div className={`space-y-2.5 ${fontClass} ${sizeClass} text-slate-800 dark:text-slate-200`}>
+        {content.verses.map((v) => {
+          const vKey = verseKey(book.id, chapter, v.verse);
+          const ann = annotations[vKey];
+          const isSelected = allowActions && selectedVerse === v.verse;
+          const isSpoken = allowActions && activeSpokenVerse === v.verse;
+          const isPulsing = allowActions && pulsingVerse === v.verse;
+          const showRefs = allowActions && showCrossRefsFor === v.verse;
+          const crossRefResult = showRefs ? getCrossReferences(book.id, chapter, v.verse) : null;
+
+          return (
+            <div key={v.verse} data-verse={allowActions ? v.verse : undefined} className="group">
+              <p
+                onClick={allowActions ? () => {
+                  setSelectedVerse(isSelected ? null : v.verse);
+                  if (isSelected) setShowCrossRefsFor(null);
+                } : undefined}
+                className={`transition-all ${allowActions ? 'cursor-pointer hover:bg-slate-100/80 dark:hover:bg-slate-800/45 rounded-lg px-2 py-0.5 -mx-2' : ''} ${
+                  ann?.highlight ? HIGHLIGHT_CLASSES[ann.highlight] : ''
+                } ${isSpoken ? 'bg-sky-500/18 dark:bg-sky-500/20 rounded-lg px-2 py-1 -mx-2 ring-1 ring-sky-500/40' : ''} ${
+                  isPulsing ? 'ring-2 ring-emerald-500/70 bg-emerald-500/15 rounded-lg px-2 py-1 -mx-2' : ''
+                }`}
+              >
+                <sup className="text-[11px] font-sans font-semibold text-emerald-600/80 dark:text-emerald-400/80 mr-1.5 select-none tabular-nums">
+                  {v.verse}
+                </sup>
+                <span>{v.text}</span>
+                {ann?.bookmarked && (
+                  <Bookmark className="w-3.5 h-3.5 inline-block ml-1.5 -mt-0.5 text-sky-500 fill-sky-500" />
+                )}
+              </p>
+
+              {/* Inline Verse Action Toolbar */}
+              {isSelected && (
+                <div className="mt-1.5 mb-2 space-y-2 font-sans text-xs">
+                  <div className="inline-flex flex-wrap items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-[#1e293b] border border-slate-200 dark:border-slate-700 shadow-lg">
+                    <span className="font-semibold text-slate-500 dark:text-slate-400 pr-1">
+                      v{v.verse}
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      {HIGHLIGHT_DOTS.map((dot) => (
+                        <button
+                          key={dot.color}
+                          type="button"
+                          onClick={() =>
+                            onSetVerseAnnotation(vKey, {
+                              highlight: ann?.highlight === dot.color ? null : dot.color,
+                            })
+                          }
+                          title={`Highlight ${dot.label}`}
+                          aria-label={`Highlight verse ${v.verse} ${dot.label}`}
+                          className={`w-5 h-5 rounded-full ${dot.bg} transition-transform hover:scale-110 ${
+                            ann?.highlight === dot.color
+                              ? 'ring-2 ring-offset-2 ring-slate-900 dark:ring-white dark:ring-offset-[#1e293b]'
+                              : ''
+                          }`}
+                        />
+                      ))}
+                    </div>
+                    <div className="w-px h-4 bg-slate-200 dark:bg-slate-700 mx-0.5" />
+                    <button
+                      type="button"
+                      onClick={() => onSetVerseAnnotation(vKey, { bookmarked: !ann?.bookmarked })}
+                      className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg font-medium transition-colors ${
+                        ann?.bookmarked
+                          ? 'bg-sky-500/15 text-sky-600 dark:text-sky-400'
+                          : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      <Bookmark className={`w-3.5 h-3.5 ${ann?.bookmarked ? 'fill-current' : ''}`} />
+                      {ann?.bookmarked ? 'Saved' : 'Save'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleCopyVerse(v.verse, v.text, content.translation)}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      Copy
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowCrossRefsFor(showRefs ? null : v.verse)}
+                      className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg font-medium transition-colors ${
+                        showRefs
+                          ? 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-400'
+                          : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      <GitBranch className="w-3.5 h-3.5" />
+                      Refs
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onAddPrayerFromVerse({
+                          bookId: book.id,
+                          bookName: book.name,
+                          chapter,
+                          verse: v.verse,
+                          text: v.text,
+                        })
+                      }
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 transition-colors"
+                    >
+                      <Heart className="w-3.5 h-3.5" />
+                      Pray
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onOpenVerseCard({
+                          reference: `${book.name} ${chapter}:${v.verse}`,
+                          text: v.text,
+                          translation: content.translation,
+                        })
+                      }
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg font-medium text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10 transition-colors"
+                    >
+                      <ImageIcon className="w-3.5 h-3.5" />
+                      Card
+                    </button>
+                  </div>
+
+                  {/* Expandable Cross-References Card */}
+                  {crossRefResult && (
+                    <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#0f172a] border border-indigo-500/30 space-y-2 max-w-lg">
+                      <div className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">
+                        {crossRefResult.isChapterLevel
+                          ? `Related Passages (${book.name})`
+                          : `Cross-References for ${book.shortName} ${chapter}:${v.verse}`}
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {crossRefResult.refs.map((cr) => (
+                          <button
+                            key={`${cr.bookId}:${cr.chapter}:${cr.verse}`}
+                            type="button"
+                            onClick={() => onNavigateChapter(cr.bookId, cr.chapter, cr.verse)}
+                            className="px-2.5 py-1 rounded-lg text-xs font-medium bg-white dark:bg-[#1e293b] border border-slate-200 dark:border-slate-700 hover:border-indigo-500/50 text-slate-700 dark:text-slate-200 transition-colors"
+                          >
+                            {cr.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })}
+
+        {content.copyright && (
+          <div className="pt-4 text-[11px] font-sans text-slate-400 dark:text-slate-500 border-t border-slate-200/70 dark:border-slate-800/80">
+            {content.copyright}
+            {content.source === 'cache' && ' · Cached offline'}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <div className="min-h-screen pb-28 md:pb-16">
+      {/* Sticky Reader Top Bar */}
+      <header className="sticky top-0 z-30 bg-white/95 dark:bg-[#0b0f19]/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800/90">
+        <div className="max-w-5xl mx-auto px-3 sm:px-6 py-2.5 space-y-2">
+          {/* Row 1: Back, Book/Chapter Picker, Audio, Type, Complete */}
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+              <button
+                type="button"
+                onClick={onBack}
+                aria-label="Go back"
+                className="p-2 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0"
+              >
+                <ArrowLeft className="w-4 h-4" />
+              </button>
+
+              <select
+                aria-label="Select book"
+                value={book.id}
+                onChange={(e) => onNavigateChapter(e.target.value, 1, null)}
+                className="max-w-[130px] sm:max-w-[180px] px-2.5 py-1.5 rounded-xl text-sm font-semibold bg-slate-100 dark:bg-[#1e293b] border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+              >
+                <optgroup label="Old Testament">
+                  {BIBLE_BOOKS.filter((b) => b.testament === 'OT').map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name}
+                    </option>
+                  ))}
+                </optgroup>
+                <optgroup label="New Testament">
+                  {BIBLE_BOOKS.filter((b) => b.testament === 'NT').map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name}
+                    </option>
+                  ))}
+                </optgroup>
+              </select>
+
+              <select
+                aria-label="Select chapter"
+                value={chapter}
+                onChange={(e) => onNavigateChapter(book.id, Number(e.target.value), null)}
+                className="w-[64px] px-2 py-1.5 rounded-xl text-sm font-semibold bg-slate-100 dark:bg-[#1e293b] border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 tabular-nums"
+              >
+                {Array.from({ length: book.chapters }, (_, i) => i + 1).map((ch) => (
+                  <option key={ch} value={ch}>
+                    {ch}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              {/* Listen / Audio Toggle */}
+              <button
+                type="button"
+                onClick={() => setShowAudio((s) => !s)}
+                aria-label="Listen to chapter"
+                title="Listen (ESV Studio Audio / Read-Aloud)"
+                className={`p-2 rounded-xl border transition-colors ${
+                  showAudio
+                    ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
+                    : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                <Headphones className="w-4 h-4" />
+              </button>
+
+              {/* Typography Popover Toggle */}
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setShowTypeMenu((s) => !s)}
+                  aria-label="Text settings"
+                  title="Font & size"
+                  className={`p-2 rounded-xl border transition-colors ${
+                    showTypeMenu
+                      ? 'bg-slate-200 dark:bg-slate-700 border-slate-300 dark:border-slate-600 text-slate-900 dark:text-white'
+                      : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <Type className="w-4 h-4" />
+                </button>
+
+                {showTypeMenu && (
+                  <div className="absolute right-0 mt-2 w-56 p-3.5 rounded-2xl bg-white dark:bg-[#1e293b] border border-slate-200 dark:border-slate-700 shadow-xl space-y-3 z-40">
+                    <div>
+                      <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
+                        Font Family
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {(['serif', 'sans'] as const).map((f) => (
+                          <button
+                            key={f}
+                            type="button"
+                            onClick={() => onUpdatePreferences({ fontFamily: f })}
+                            className={`py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+                              f === 'serif' ? 'font-serif' : 'font-sans'
+                            } ${
+                              preferences.fontFamily === f
+                                ? 'bg-emerald-600 border-emerald-600 text-white'
+                                : 'bg-slate-50 dark:bg-[#0f172a] border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                            }`}
+                          >
+                            {f === 'serif' ? 'Serif' : 'Sans-serif'}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
+                        Text Size
+                      </div>
+                      <div className="grid grid-cols-4 gap-1.5">
+                        {([
+                          { id: 'sm', label: 'S' },
+                          { id: 'md', label: 'M' },
+                          { id: 'lg', label: 'L' },
+                          { id: 'xl', label: 'XL' },
+                        ] as { id: FontSize; label: string }[]).map((sz) => (
+                          <button
+                            key={sz.id}
+                            type="button"
+                            onClick={() => onUpdatePreferences({ fontSize: sz.id })}
+                            className={`py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
+                              preferences.fontSize === sz.id
+                                ? 'bg-emerald-600 border-emerald-600 text-white'
+                                : 'bg-slate-50 dark:bg-[#0f172a] border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                            }`}
+                          >
+                            {sz.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Prominent Top Mark Chapter Complete Button */}
+              <button
+                type="button"
+                onClick={() => onToggleChapterComplete(book.id, chapter)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs sm:text-sm font-semibold transition-all ${
+                  chapterProgress.completed
+                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 ring-1 ring-emerald-500/35'
+                    : 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm'
+                }`}
+              >
+                <Check className="w-4 h-4 stroke-[2.5]" />
+                <span className="hidden sm:inline">
+                  {chapterProgress.completed ? 'Completed' : 'Mark Complete'}
+                </span>
+              </button>
+            </div>
+          </div>
+
+          {/* Row 2: One-Click Translation Switcher + Compare Mode Toggle */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="inline-flex items-center p-0.5 rounded-xl bg-slate-100 dark:bg-[#1e293b] border border-slate-200/80 dark:border-slate-700/80 overflow-x-auto no-scrollbar max-w-full">
+              {TRANSLATIONS.map((tr) => {
+                const active = preferences.translation === tr.code;
+                return (
+                  <button
+                    key={tr.code}
+                    type="button"
+                    onClick={() => onUpdatePreferences({ translation: tr.code })}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all shrink-0 ${
+                      active
+                        ? 'bg-white dark:bg-emerald-600 text-emerald-700 dark:text-white shadow-sm'
+                        : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    {tr.code}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdatePreferences({ compareEnabled: !preferences.compareEnabled })
+                }
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-semibold border transition-colors ${
+                  preferences.compareEnabled
+                    ? 'bg-sky-500/15 border-sky-500/40 text-sky-700 dark:text-sky-300'
+                    : 'bg-white dark:bg-[#1e293b] border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-600'
+                }`}
+              >
+                <Columns2 className="w-3.5 h-3.5" />
+                Compare
+              </button>
+
+              {preferences.compareEnabled && (
+                <>
+                  <select
+                    aria-label="Comparison translation"
+                    value={preferences.compareTranslation}
+                    onChange={(e) =>
+                      onUpdatePreferences({
+                        compareTranslation: e.target.value as TranslationCode,
+                      })
+                    }
+                    className="px-2 py-1 rounded-lg text-xs font-semibold bg-slate-100 dark:bg-[#1e293b] border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200"
+                  >
+                    {TRANSLATIONS.map((tr) => (
+                      <option key={tr.code} value={tr.code}>
+                        vs {tr.code}
+                      </option>
+                    ))}
+                  </select>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdatePreferences({
+                        compareLayout:
+                          preferences.compareLayout === 'split' ? 'interleaved' : 'split',
+                      })
+                    }
+                    className="hidden sm:inline-flex px-2.5 py-1 rounded-lg text-xs font-medium bg-slate-100 dark:bg-[#1e293b] border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-600"
+                  >
+                    {preferences.compareLayout === 'split' ? 'Split View' : 'Verse-by-Verse'}
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Collapsible Audio Player Bar */}
+        {showAudio && (
+          <AudioPlayerBar
+            bookId={book.id}
+            bookName={book.name}
+            chapter={chapter}
+            translation={preferences.translation}
+            verses={primaryContent?.verses ?? []}
+            hasNextChapter={Boolean(nextRef)}
+            onChapterEnded={() => {
+              if (nextRef) onNavigateChapter(nextRef.bookId, nextRef.chapter, null);
+            }}
+            onActiveVerseChange={setActiveSpokenVerse}
+            onSwitchToEsv={() => onUpdatePreferences({ translation: 'ESV' })}
+            onClose={() => setShowAudio(false)}
+          />
+        )}
+      </header>
+
+      {/* Main Reading Canvas */}
+      <main
+        className={`mx-auto px-5 sm:px-8 pt-8 sm:pt-10 ${
+          preferences.compareEnabled && preferences.compareLayout === 'split'
+            ? 'max-w-6xl'
+            : 'max-w-3xl'
+        }`}
+      >
+        <div className="mb-7 sm:mb-9">
+          <div className="text-xs font-semibold uppercase tracking-widest text-emerald-600 dark:text-emerald-400">
+            {book.testament === 'OT' ? 'Old Testament' : 'New Testament'} · {book.category}
+          </div>
+          <h1 className={`text-3xl sm:text-4xl font-semibold text-slate-900 dark:text-slate-50 mt-1.5 ${fontClass}`}>
+            {book.name} {chapter}
+          </h1>
+          <p className="text-xs text-slate-400 dark:text-slate-500 mt-2">
+            Tap any verse to highlight, save, view cross-references, pray, or create a shareable card
+          </p>
+        </div>
+
+        {!preferences.compareEnabled ? (
+          primaryContent ? (
+            renderVerseColumn(primaryContent, loadingPrimary, true)
+          ) : (
+            <div className="py-16 flex flex-col items-center justify-center gap-3 text-slate-400">
+              <Loader2 className="w-6 h-6 animate-spin text-emerald-500" />
+              <span className="text-sm">Loading scripture…</span>
+            </div>
+          )
+        ) : preferences.compareLayout === 'split' ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-8 md:gap-10">
+            <section className="space-y-4">
+              <div className="pb-2 border-b border-emerald-500/30 flex items-center justify-between">
+                <span className="text-xs font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+                  {preferences.translation}
+                </span>
+                <span className="text-[11px] text-slate-400">
+                  {TRANSLATIONS.find((t) => t.code === preferences.translation)?.name}
+                </span>
+              </div>
+              {primaryContent ? (
+                renderVerseColumn(primaryContent, loadingPrimary, true)
+              ) : (
+                <div className="py-10 flex justify-center">
+                  <Loader2 className="w-5 h-5 animate-spin text-emerald-500" />
+                </div>
+              )}
+            </section>
+
+            <section className="space-y-4">
+              <div className="pb-2 border-b border-sky-500/30 flex items-center justify-between">
+                <span className="text-xs font-bold uppercase tracking-wider text-sky-600 dark:text-sky-400">
+                  {preferences.compareTranslation}
+                </span>
+                <span className="text-[11px] text-slate-400">
+                  {TRANSLATIONS.find((t) => t.code === preferences.compareTranslation)?.name}
+                </span>
+              </div>
+              {secondaryContent ? (
+                renderVerseColumn(secondaryContent, loadingSecondary, false)
+              ) : (
+                <div className="py-10 flex justify-center">
+                  <Loader2 className="w-5 h-5 animate-spin text-sky-500" />
+                </div>
+              )}
+            </section>
+          </div>
+        ) : (
+          <div className="space-y-5">
+            {loadingPrimary || loadingSecondary ? (
+              <div className="py-16 flex flex-col items-center justify-center gap-3 text-slate-400">
+                <Loader2 className="w-6 h-6 animate-spin text-emerald-500" />
+                <span className="text-sm">Loading comparison…</span>
+              </div>
+            ) : (
+              <>
+                {primaryContent && primaryContent.verses.length === 0 && renderFallbackState(primaryContent)}
+                {secondaryContent && secondaryContent.verses.length === 0 && renderFallbackState(secondaryContent)}
+                {mergedVerseNumbers.map((verseNum) => {
+                  const pText = primaryVerseMap.get(verseNum);
+                  const sText = secondaryVerseMap.get(verseNum);
+                  return (
+                    <div
+                      key={verseNum}
+                      data-verse={verseNum}
+                      className="rounded-2xl bg-white/70 dark:bg-[#1e293b]/60 border border-slate-200/80 dark:border-slate-700/60 p-4 space-y-2.5"
+                    >
+                      <div className="text-xs font-bold text-slate-400 tabular-nums">
+                        Verse {verseNum}
+                      </div>
+                      {pText && (
+                        <div className={`${fontClass} ${sizeClass} text-slate-800 dark:text-slate-100`}>
+                          <span className="inline-block font-sans text-[10px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 mr-2 align-middle">
+                            {preferences.translation}
+                          </span>
+                          {pText}
+                        </div>
+                      )}
+                      {sText && (
+                        <div className={`${fontClass} ${sizeClass} text-slate-600 dark:text-slate-300 pt-2 border-t border-slate-200/60 dark:border-slate-700/50`}>
+                          <span className="inline-block font-sans text-[10px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-700 dark:text-sky-300 mr-2 align-middle">
+                            {preferences.compareTranslation}
+                          </span>
+                          {sText}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </>
+            )}
+          </div>
+        )}
+
+        {/* Reflection & Bottom Complete */}
+        <section className="mt-12 pt-8 border-t border-slate-200 dark:border-slate-800 space-y-4">
+          <div className="rounded-2xl bg-white dark:bg-[#1e293b] border border-slate-200 dark:border-slate-700/70 p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Personal Reflection — {book.name} {chapter}
+              </h2>
+              <input
+                type="date"
+                aria-label="Date read"
+                value={chapterProgress.dateRead ?? ''}
+                onChange={(e) =>
+                  onUpdateChapterDetails(book.id, chapter, {
+                    dateRead: e.target.value || undefined,
+                  })
+                }
+                className="px-2.5 py-1 rounded-lg text-xs bg-slate-50 dark:bg-[#0f172a] border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300"
+              />
+            </div>
+            <textarea
+              rows={3}
+              value={chapterProgress.note ?? ''}
+              onChange={(e) =>
+                onUpdateChapterDetails(book.id, chapter, {
+                  note: e.target.value,
+                })
+              }
+              placeholder="Save a brief thought, prayer, or takeaway from this chapter..."
+              className="w-full px-3.5 py-2.5 rounded-xl text-sm bg-slate-50 dark:bg-[#0f172a] border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 resize-y"
+            />
+            <div className="text-[11px] text-slate-400">
+              Notes save automatically for {chapterKey(book.id, chapter)}.
+            </div>
+          </div>
+
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 pt-2">
+            <button
+              type="button"
+              onClick={() => onToggleChapterComplete(book.id, chapter)}
+              className={`flex-1 inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-2xl text-sm font-semibold transition-all ${
+                chapterProgress.completed
+                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 ring-1 ring-emerald-500/40 hover:bg-emerald-500/20'
+                  : 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-md shadow-emerald-600/20'
+              }`}
+            >
+              <Check className="w-4 h-4 stroke-[2.5]" />
+              {chapterProgress.completed
+                ? `${book.name} ${chapter} Completed`
+                : `Mark ${book.name} ${chapter} Complete`}
+            </button>
+
+            {nextRef && (
+              <button
+                type="button"
+                onClick={() => onNavigateChapter(nextRef.bookId, nextRef.chapter, null)}
+                className="inline-flex items-center justify-center gap-2 px-5 py-3.5 rounded-2xl text-sm font-semibold bg-white dark:bg-[#1e293b] border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:border-emerald-500/40 transition-colors"
+              >
+                Next: {nextRef.bookName} {nextRef.chapter}
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+        </section>
+      </main>
+
+      {/* Floating Previous / Next Chapter Buttons */}
+      <div className="fixed bottom-20 md:bottom-6 right-4 md:right-6 z-20 flex items-center gap-2">
+        <button
+          type="button"
+          disabled={!prevRef}
+          onClick={() => prevRef && onNavigateChapter(prevRef.bookId, prevRef.chapter, null)}
+          aria-label={prevRef ? `Previous chapter: ${prevRef.bookName} ${prevRef.chapter}` : 'No previous chapter'}
+          className="w-11 h-11 rounded-full flex items-center justify-center bg-white/95 dark:bg-[#1e293b]/95 backdrop-blur border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 shadow-lg hover:border-emerald-500/50 hover:text-emerald-600 dark:hover:text-emerald-400 disabled:opacity-35 disabled:pointer-events-none transition-all"
+        >
+          <ChevronLeft className="w-5 h-5" />
+        </button>
+        <button
+          type="button"
+          disabled={!nextRef}
+          onClick={() => nextRef && onNavigateChapter(nextRef.bookId, nextRef.chapter, null)}
+          aria-label={nextRef ? `Next chapter: ${nextRef.bookName} ${nextRef.chapter}` : 'No next chapter'}
+          className="w-11 h-11 rounded-full flex items-center justify-center bg-white/95 dark:bg-[#1e293b]/95 backdrop-blur border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 shadow-lg hover:border-emerald-500/50 hover:text-emerald-600 dark:hover:text-emerald-400 disabled:opacity-35 disabled:pointer-events-none transition-all"
+        >
+          <ChevronRight className="w-5 h-5" />
+        </button>
+      </div>
+    </div>
+  );
+};

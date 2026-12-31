@@ -1,0 +1,181 @@
+export type TranslationCode =
+  | 'KJV'
+  | 'NKJV'
+  | 'ESV'
+  | 'CSB'
+  | 'NASB'
+  | 'BSB'
+  | 'WEB'
+  | 'ASV'
+  | 'NET';
+
+export type ReadingPlanId =
+  | 'canonical'
+  | 'blended'
+  | 'mcheyne'
+  | 'chronological'
+  | 'nt90'
+  | 'psalms_proverbs'
+  | 'custom';
+
+export type ProfileColor = 'emerald' | 'sky' | 'amber' | 'indigo' | 'rose';
+
+export interface ProfileSummary {
+  id: string;
+  name: string;
+  color: ProfileColor;
+  createdAt: string;
+  chaptersRead?: number;
+  plan?: ReadingPlanId;
+}
+
+export interface PrayerItem {
+  id: string;
+  title: string;
+  body: string;
+  reference?: {
+    bookId: string;
+    chapter: number;
+    verse?: number;
+  };
+  status: 'active' | 'answered';
+  createdAt: string;
+  answeredAt?: string;
+}
+
+export interface CatchUpConfig {
+  mode: 'none' | 'rebalance';
+  targetEndDate?: string;
+}
+
+export interface SearchHit {
+  bookId: string;
+  bookName: string;
+  chapter: number;
+  verse?: number;
+  reference: string;
+  text: string;
+  translation: TranslationCode;
+}
+
+export type Testament = 'OT' | 'NT';
+
+export type HighlightColor = 'amber' | 'emerald' | 'sky' | 'rose';
+
+export type FontFamily = 'serif' | 'sans';
+
+export type FontSize = 'sm' | 'md' | 'lg' | 'xl';
+
+export type AppView = 'dashboard' | 'books' | 'reader' | 'study' | 'settings';
+
+export type CompareLayout = 'split' | 'interleaved';
+
+export interface BibleBook {
+  id: string; // USFM 3-letter code (e.g., 'GEN', 'JHN')
+  name: string;
+  shortName: string;
+  aliases: string[];
+  testament: Testament;
+  category: string;
+  chapters: number;
+  order: number;
+}
+
+export interface ChapterRef {
+  bookId: string;
+  bookName: string;
+  chapter: number;
+  testament: Testament;
+  key: string;
+}
+
+export interface ChapterProgress {
+  completed: boolean;
+  dateRead?: string; // YYYY-MM-DD (local date)
+  note?: string;
+}
+
+export interface VerseAnnotation {
+  highlight?: HighlightColor;
+  bookmarked?: boolean;
+  updatedAt: string;
+}
+
+export interface ApiKeyConfig {
+  esvApiKey: string;
+  apiBibleKey: string;
+  apiBibleNkjvId: string;
+  apiBibleCsbId: string;
+  apiBibleNasbId: string;
+  apiBibleBsbId: string;
+  apiBibleWebId: string;
+  apiBibleAsvId: string;
+  apiBibleKjvId: string;
+}
+
+export interface AppPreferences {
+  theme: 'dark' | 'light';
+  startDate: string; // YYYY-MM-DD
+  plan: ReadingPlanId;
+  translation: TranslationCode;
+  compareEnabled: boolean;
+  compareTranslation: TranslationCode;
+  compareLayout: CompareLayout;
+  fontFamily: FontFamily;
+  fontSize: FontSize;
+  catchUp: CatchUpConfig;
+  apiKeys: ApiKeyConfig;
+}
+
+export interface AppState {
+  version: number;
+  updatedAt: string;
+  preferences: AppPreferences;
+  chapters: Record<string, ChapterProgress>;
+  annotations: Record<string, VerseAnnotation>;
+  prayers: PrayerItem[];
+  lastOpened: {
+    bookId: string;
+    chapter: number;
+  };
+}
+
+export interface BibleVerse {
+  verse: number;
+  text: string;
+}
+
+export interface ChapterContent {
+  translation: TranslationCode;
+  bookId: string;
+  bookName: string;
+  chapter: number;
+  reference: string;
+  verses: BibleVerse[];
+  source: 'api' | 'cache' | 'bundled' | 'needs-key' | 'offline';
+  copyright?: string;
+  message?: string;
+  fetchedAt: string;
+}
+
+export interface ServerApiStatus {
+  available: boolean;
+  esvConfigured: boolean;
+  apiBibleConfigured: boolean;
+  nkjvIdConfigured: boolean;
+  csbIdConfigured: boolean;
+  nasbIdConfigured: boolean;
+  bsbIdConfigured: boolean;
+  webIdConfigured: boolean;
+  asvIdConfigured: boolean;
+  kjvIdConfigured: boolean;
+}
+
+export interface TranslationMeta {
+  code: TranslationCode;
+  name: string;
+  shortDesc: string;
+  requiresKey: boolean;
+  providerLabel: string;
+  setupHint: string;
+}

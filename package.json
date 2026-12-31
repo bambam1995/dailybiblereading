@@ -1,0 +1,100 @@
+{
+  "name": "daily-bible-reading",
+  "version": "1.0.0",
+  "description": "Daily Bible Reading & Tracker — calm, fast scripture tracker and reader with 9 translations, audio, study journal, and family profiles",
+  "author": "Daily Bible Reading",
+  "main": "electron/main.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "vite",
+    "typecheck": "tsc --noEmit",
+    "build": "vite build",
+    "preview": "vite preview",
+    "desktop": "npm run build && electron .",
+    "build:win": "npm run build && electron-builder --win --publish never",
+    "build:mac": "npm run build && electron-builder --mac --publish never",
+    "cap:sync": "npm run build && npx cap sync android"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2"
+  },
+  "devDependencies": {
+    "@capacitor/android": "^7.4.3",
+    "@capacitor/cli": "^7.4.3",
+    "@capacitor/core": "^7.4.3",
+    "@types/react": "^18.3.1",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "autoprefixer": "^10.4.20",
+    "electron": "^35.0.0",
+    "electron-builder": "^25.1.8",
+    "lucide-react": "^0.468.0",
+    "postcss": "^8.4.49",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "tailwindcss": "^3.4.17",
+    "typescript": "^5.6.3",
+    "vite": "^5.4.11"
+  },
+  "build": {
+    "appId": "com.dailybiblereading.app",
+    "productName": "Daily Bible Reading",
+    "directories": {
+      "buildResources": "build",
+      "output": "release"
+    },
+    "files": [
+      "electron/**/*",
+      "dist/**/*",
+      "server.js",
+      "build/icon.png",
+      "package.json",
+      "!data/**/*",
+      "!release/**/*",
+      "!android/**/*",
+      "!*.zip",
+      "!.env",
+      "!.env.*",
+      "!deploy_to_pi.*",
+      "!create_pi_bundle.bat",
+      "!setup-pi.sh",
+      "!start_app.bat"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png",
+      "artifactName": "Daily-Bible-Reading-Setup-${version}-Windows.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Daily Bible Reading"
+    },
+    "mac": {
+      "category": "public.app-category.reference",
+      "icon": "build/icon.png",
+      "identity": null,
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "Daily-Bible-Reading-${version}-Mac-${arch}.${ext}"
+    }
+  }
+}
