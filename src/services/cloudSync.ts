@@ -36,7 +36,26 @@ interface CloudStateDoc {
 }
 
 const SYNC_DEBOUNCE_MS = 1200;
+const CLOUD_TIMEOUT_MS = 15000;
 let pendingTimer: number | null = null;
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      reject(new Error(`${label} timed out after ${Math.round(ms / 1000)}s.`));
+    }, ms);
+    promise.then(
+      (val) => {
+        window.clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        window.clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
 let pendingArgs: {
   uid: string;
   state: AppState;
@@ -252,7 +271,11 @@ export async function signOutOfGoogle(): Promise<void> {
 
 export async function fetchCloudState(uid: string): Promise<AppState | null> {
   if (!db || !uid) return null;
-  const snap = await getDoc(doc(db, 'users', uid));
+  const snap = await withTimeout(
+    getDoc(doc(db, 'users', uid)),
+    CLOUD_TIMEOUT_MS,
+    'Loading cloud progress'
+  );
   if (!snap.exists()) return null;
   const data = snap.data() as Partial<CloudStateDoc> | undefined;
   if (!data?.state) return null;
@@ -269,7 +292,11 @@ export async function saveCloudState(uid: string, state: AppState): Promise<stri
     updatedAt: cleanState.updatedAt,
     state: cleanState,
   };
-  await setDoc(doc(db, 'users', uid), payload);
+  await withTimeout(
+    setDoc(doc(db, 'users', uid), payload),
+    CLOUD_TIMEOUT_MS,
+    'Saving cloud progress'
+  );
   return cleanState.updatedAt;
 }
 
@@ -335,7 +362,8 @@ export function scheduleCloudSync(
       const savedAt = await saveCloudState(job.uid, job.state);
       job.onSavedAt?.(savedAt);
       job.onStatus?.('synced');
-    } catch {
+    } catch (err) {
+      console.error('Cloud sync error:', err);
       job.onStatus?.(navigator.onLine ? 'error' : 'offline');
     }
   }, SYNC_DEBOUNCE_MS);
@@ -355,7 +383,8 @@ export async function flushCloudSyncNow(
     onSavedAt?.(savedAt);
     onStatus?.('synced');
     return true;
-  } catch {
+  } catch (err) {
+    console.error('Cloud sync error:', err);
     onStatus?.(navigator.onLine ? 'error' : 'offline');
     return false;
   }

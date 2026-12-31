@@ -1,6 +1,7 @@
 import { initializeApp, type FirebaseApp } from 'firebase/app';
 import { getAuth, type Auth } from 'firebase/auth';
-import { getFirestore, type Firestore } from 'firebase/firestore';
+import { getFirestore, initializeFirestore, type Firestore } from 'firebase/firestore';
+import { isAndroidNativeApp } from './updater';
 
 // Public Firebase Web SDK config for Selah: Daily Bible Tracker.
 // Data access is protected strictly by owner-only Firestore Security Rules (firestore.rules).
@@ -25,7 +26,16 @@ if (isFirebaseConfigured) {
   try {
     firebaseApp = initializeApp(firebaseConfig);
     auth = getAuth(firebaseApp);
-    db = getFirestore(firebaseApp);
+    try {
+      db = initializeFirestore(
+        firebaseApp,
+        isAndroidNativeApp()
+          ? { experimentalForceLongPolling: true, ignoreUndefinedProperties: true }
+          : { experimentalAutoDetectLongPolling: true, ignoreUndefinedProperties: true }
+      );
+    } catch {
+      db = getFirestore(firebaseApp);
+    }
   } catch (err) {
     console.error('Firebase initialization failed:', err);
   }

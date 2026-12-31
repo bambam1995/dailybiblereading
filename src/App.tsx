@@ -314,7 +314,8 @@ export function App() {
           });
           if (ok) lastCloudUpdatedAtRef.current = local.updatedAt;
         }
-      } catch {
+      } catch (err) {
+        console.error('Cloud sync error:', err);
         if (active) setCloudSyncStatus(navigator.onLine ? 'error' : 'offline');
       }
     };
@@ -350,7 +351,8 @@ export function App() {
         setState(withLocalKeys);
         setCloudSyncStatus('synced');
       },
-      () => {
+      (err) => {
+        console.error('Cloud sync error:', err);
         if (active) setCloudSyncStatus(navigator.onLine ? 'error' : 'offline');
       }
     );
@@ -391,9 +393,27 @@ export function App() {
 
   const handleSyncCloudNow = useCallback(async () => {
     if (!cloudUser) return;
+    setCloudSyncStatus('syncing');
+    let stateToSave = stateRef.current;
+    try {
+      const remote = await fetchCloudState(cloudUser.uid);
+      if (remote) {
+        const merged = mergeAppStates(stateRef.current, remote);
+        const profileId = activeProfileIdRef.current;
+        saveLocalState(merged, profileId);
+        scheduleServerSync(merged, profileId);
+        setState(merged);
+        stateToSave = merged;
+      }
+    } catch (err) {
+      console.error('Cloud sync error:', err);
+      setCloudSyncStatus(navigator.onLine ? 'error' : 'offline');
+      notify('Unable to sync right now.');
+      return;
+    }
     const ok = await flushCloudSyncNow(
       cloudUser.uid,
-      stateRef.current,
+      stateToSave,
       setCloudSyncStatus,
       (ts) => {
         lastCloudUpdatedAtRef.current = ts;

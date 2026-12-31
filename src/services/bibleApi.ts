@@ -452,8 +452,54 @@ async function tryDirectFetch(
     };
   }
 
-  // Direct NET fetch (works natively on Android via CapacitorHttp)
+  // Direct NET fetch: prefer CORS-friendly Bolls.life first, fallback to labs.bible.org
   if (translation === 'NET') {
+    const bookOrder = getBookById(bookId)?.order ?? 0;
+    if (bookOrder >= 1) {
+      try {
+        const bres = await fetch(`https://bolls.life/get-text/NET/${bookOrder}/${chapter}/`);
+        if (bres.ok) {
+          const bdata = await bres.json();
+          const verses: BibleVerse[] = Array.isArray(bdata)
+            ? bdata
+                .map((v: { verse: number; text: string }) => ({
+                  verse: Number(v.verse),
+                  text: String(v.text || '')
+                    .replace(/<S>\d+<\/S>/gi, '')
+                    .replace(/<[^>]*>/g, '')
+                    .replace(/&nbsp;/gi, ' ')
+                    .replace(/&amp;/gi, '&')
+                    .replace(/&quot;/gi, '"')
+                    .replace(/&#39;|&apos;/gi, "'")
+                    .replace(/&rsquo;/gi, '’')
+                    .replace(/&lsquo;/gi, '‘')
+                    .replace(/&rdquo;/gi, '”')
+                    .replace(/&ldquo;/gi, '“')
+                    .replace(/&mdash;/gi, '—')
+                    .replace(/&ndash;/gi, '–')
+                    .replace(/\s+/g, ' ')
+                    .trim(),
+                }))
+                .filter((v: BibleVerse) => Number.isInteger(v.verse) && v.verse >= 1 && v.text)
+            : [];
+          if (verses.length > 0) {
+            return {
+              translation: 'NET',
+              bookId,
+              bookName,
+              chapter,
+              reference,
+              verses,
+              source: 'api',
+              copyright: 'NET Bible® copyright ©1996-2017 by Biblical Studies Press, L.L.C.',
+              fetchedAt: now,
+            };
+          }
+        }
+      } catch {
+        // Fall through to labs.bible.org
+      }
+    }
     const netBookName = bookId === 'SNG' ? 'Song of Songs' : bookName;
     const res = await fetch(
       `https://labs.bible.org/api/?passage=${encodeURIComponent(`${netBookName} ${chapter}`)}&type=json&formatting=plain`
