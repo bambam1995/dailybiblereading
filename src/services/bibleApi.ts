@@ -67,25 +67,25 @@ export const TRANSLATIONS: TranslationMeta[] = [
     code: 'BSB',
     name: 'Berean Standard Bible (2023)',
     shortDesc: 'Modern literal, smooth readability',
-    requiresKey: true,
-    providerLabel: 'API.Bible',
-    setupHint: 'Add API_BIBLE_KEY and API_BIBLE_BSB_ID in .env or Settings.',
+    requiresKey: false,
+    providerLabel: 'bible.helloao.org (built-in) or API.Bible',
+    setupHint: 'Works immediately with no API key.',
   },
   {
     code: 'WEB',
     name: 'World English Bible',
     shortDesc: 'Modern English update of the 1901 ASV',
-    requiresKey: true,
-    providerLabel: 'API.Bible',
-    setupHint: 'Add API_BIBLE_KEY and API_BIBLE_WEB_ID in .env or Settings.',
+    requiresKey: false,
+    providerLabel: 'bible.helloao.org (built-in) or API.Bible',
+    setupHint: 'Works immediately with no API key.',
   },
   {
     code: 'ASV',
     name: 'American Standard Version (1901)',
     shortDesc: 'Classic literal public-domain text',
-    requiresKey: true,
-    providerLabel: 'API.Bible',
-    setupHint: 'Add API_BIBLE_KEY and API_BIBLE_ASV_ID in .env or Settings.',
+    requiresKey: false,
+    providerLabel: 'bible.helloao.org (built-in) or API.Bible',
+    setupHint: 'Works immediately with no API key.',
   },
 ];
 
@@ -240,13 +240,57 @@ function getApiBibleIdForTranslation(
   return (map[translation] || DEFAULT_API_BIBLE_IDS[translation] || '').trim();
 }
 
+const HELLOAO_IDS: Partial<Record<TranslationCode, string>> = {
+  BSB: 'BSB',
+  WEB: 'eng_web',
+  ASV: 'eng_asv',
+  KJV: 'eng_kjv',
+};
+
+const HELLOAO_COPYRIGHT: Partial<Record<TranslationCode, string>> = {
+  BSB: 'The Holy Bible, Berean Standard Bible (BSB) — Public Domain',
+  WEB: 'World English Bible (WEB) — Public Domain',
+  ASV: 'American Standard Version (ASV, 1901) — Public Domain',
+  KJV: 'Public Domain (King James Version)',
+};
+
+function parseHelloAoVerses(data: unknown): BibleVerse[] {
+  const root = data as { chapter?: { content?: Array<{ type?: string; number?: number; content?: unknown[] }> } };
+  const items = Array.isArray(root?.chapter?.content) ? root.chapter!.content! : [];
+  const verses: BibleVerse[] = [];
+  for (const item of items) {
+    if (!item || item.type !== 'verse' || !Number.isInteger(Number(item.number))) continue;
+    const parts = Array.isArray(item.content) ? item.content : [];
+    let text = '';
+    for (const part of parts) {
+      let chunk = '';
+      if (typeof part === 'string') {
+        chunk = part;
+      } else if (part && typeof part === 'object' && 'text' in part && typeof (part as { text: unknown }).text === 'string') {
+        chunk = (part as { text: string }).text;
+      } else if (part && typeof part === 'object' && 'lineBreak' in part) {
+        chunk = ' ';
+      } else {
+        continue;
+      }
+      if (!chunk) continue;
+      if (text && !/\s$/.test(text) && !/^[\s.,;:!?)\]”’—–]/.test(chunk)) {
+        text += ' ';
+      }
+      text += chunk;
+    }
+    const clean = text.replace(/\s+/g, ' ').trim();
+    if (clean) {
+      verses.push({ verse: Number(item.number), text: clean });
+    }
+  }
+  return verses;
+}
+
 const API_BIBLE_KEYED_TRANSLATIONS: TranslationCode[] = [
   'NKJV',
   'CSB',
   'NASB',
-  'BSB',
-  'WEB',
-  'ASV',
 ];
 
 function buildKeyHeaders(translation: TranslationCode, apiKeys?: ApiKeyConfig): Record<string, string> {
@@ -298,6 +342,29 @@ async function tryDirectFetch(
       verses,
       source: 'api',
       copyright: 'Public Domain (KJV)',
+      fetchedAt: now,
+    };
+  }
+
+  // Direct zero-key public-domain fetch via HelloAO for BSB, WEB, ASV (CORS: *)
+  const helloId = HELLOAO_IDS[translation];
+  if (helloId && (translation === 'BSB' || translation === 'WEB' || translation === 'ASV')) {
+    const res = await fetch(
+      `https://bible.helloao.org/api/${helloId}/${encodeURIComponent(bookId)}/${chapter}.json`
+    );
+    if (!res.ok) return null;
+    const data = await res.json();
+    const verses = parseHelloAoVerses(data);
+    if (verses.length === 0) return null;
+    return {
+      translation,
+      bookId,
+      bookName,
+      chapter,
+      reference,
+      verses,
+      source: 'api',
+      copyright: HELLOAO_COPYRIGHT[translation],
       fetchedAt: now,
     };
   }

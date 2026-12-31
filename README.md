@@ -45,9 +45,9 @@ Download the installer for your device from the **[Releases](https://github.com/
 
 No API keys are bundled in this public repository — every user keeps their own data and keys strictly private.
 
-- **KJV & NET**: Work **out of the box** with zero API keys (plus bundled offline KJV sample chapters).
-- **ESV (+ Studio Audio & Search)**: Get a free personal key at https://api.esv.org/ and add `ESV_API_KEY` to `.env` or paste it in **Settings → Translations & API Configuration**.
-- **NKJV, CSB, NASB, BSB, WEB, ASV (+ Search)**: Get a key at https://scripture.api.bible/ and add `API_BIBLE_KEY` (and optional Bible ID overrides) to `.env` or paste it in **Settings → Translations & API Configuration**.
+- **KJV, BSB (2023), WEB, ASV, & NET**: Work **out of the box** with zero API keys (BSB, WEB, and ASV via `bible.helloao.org`; KJV via `bible-api.com` + bundled offline samples; NET via `labs.bible.org`).
+- **ESV (+ Studio Audio & Search)**: Get a free personal key at https://api.esv.org/ and add `ESV_API_KEY` to `.env` or paste it in **Settings → Translations & API Configuration** (or use the 1-tap **Read on BibleGateway** button in the Reader).
+- **NKJV, CSB, NASB (+ Search)**: Get a key at https://scripture.api.bible/ and add `API_BIBLE_KEY` (and optional Bible ID overrides) to `.env` or paste it in **Settings → Translations & API Configuration** (or use the 1-tap **Read on BibleGateway** button in the Reader).
 
 Opened chapters are cached locally (`localStorage`, up to 120 chapters) so they load instantly and remain readable offline.
 

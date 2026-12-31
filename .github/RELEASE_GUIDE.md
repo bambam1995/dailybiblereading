@@ -30,6 +30,5 @@ Scroll down to **Assets** below and download the file that matches your device:
 
 ### Translations & Privacy
 - **100% Private & Local:** Your progress, notes, highlights, prayers, and profiles stay on your own device (`File → Open Data Folder` on desktop).
-- **KJV & NET** work immediately with no setup.
-- For **ESV** (+ Studio Audio & Search), get a free personal key at https://api.esv.org/ and paste it into **Settings → Translations & API Configuration**.
-- For **NKJV, CSB, NASB, BSB, WEB, ASV**, get a key at https://scripture.api.bible/ and paste it into **Settings**.
+- **5 translations work immediately with zero API keys:** **KJV, BSB (2023), WEB, ASV, and NET** work out of the box!
+- For **ESV, NKJV, CSB, or NASB**, tap the built-in **Read on BibleGateway** button in the Reader — or optionally paste your own free/personal key from https://api.esv.org/ (ESV + Studio Audio & Search) or https://scripture.api.bible/ inside **Settings → Translations & API Configuration**.

@@ -355,6 +355,56 @@ function parseReferenceString(refStr) {
   };
 }
 
+const HELLOAO_IDS = {
+  BSB: 'BSB',
+  WEB: 'eng_web',
+  ASV: 'eng_asv',
+  KJV: 'eng_kjv',
+};
+
+const HELLOAO_COPYRIGHT = {
+  BSB: 'The Holy Bible, Berean Standard Bible (BSB) — Public Domain',
+  WEB: 'World English Bible (WEB) — Public Domain',
+  ASV: 'American Standard Version (ASV, 1901) — Public Domain',
+  KJV: 'Public Domain (King James Version)',
+};
+
+function parseHelloAoVerses(data) {
+  const items = Array.isArray(data?.chapter?.content) ? data.chapter.content : [];
+  const verses = [];
+  for (const item of items) {
+    if (!item || item.type !== 'verse' || !Number.isInteger(Number(item.number))) continue;
+    const parts = Array.isArray(item.content) ? item.content : [];
+    let text = '';
+    for (const part of parts) {
+      let chunk = '';
+      if (typeof part === 'string') {
+        chunk = part;
+      } else if (part && typeof part.text === 'string') {
+        chunk = part.text;
+      } else if (part && part.lineBreak) {
+        chunk = ' ';
+      } else {
+        continue; // Skip { noteId } footnote markers
+      }
+      if (!chunk) continue;
+      if (
+        text &&
+        !/\s$/.test(text) &&
+        !/^[\s.,;:!?)\]”’—–]/.test(chunk)
+      ) {
+        text += ' ';
+      }
+      text += chunk;
+    }
+    const clean = text.replace(/\s+/g, ' ').trim();
+    if (clean) {
+      verses.push({ verse: Number(item.number), text: clean });
+    }
+  }
+  return verses;
+}
+
 function getApiBibleEnvIds() {
   return {
     NKJV: process.env.API_BIBLE_NKJV_ID,
@@ -736,9 +786,63 @@ app.get('/api/bible/:translation/:bookId/:chapter', async (req, res) => {
       });
     }
 
-    // --- NKJV / CSB / NASB / BSB / WEB / ASV (API.Bible) ---
+    // --- BSB / WEB / ASV (Zero-Key via HelloAO, optional API.Bible override) ---
     const envIds = getApiBibleEnvIds();
-    const keyedSet = ['NKJV', 'CSB', 'NASB', 'BSB', 'WEB', 'ASV'];
+    const zeroKeyHelloAoSet = ['BSB', 'WEB', 'ASV'];
+    if (zeroKeyHelloAoSet.includes(translation)) {
+      const apiBibleKey = String(
+        req.headers['x-api-bible-key'] || process.env.API_BIBLE_KEY || ''
+      ).trim();
+      const bibleId = String(req.headers['x-api-bible-id'] || envIds[translation] || '').trim();
+
+      if (apiBibleKey && bibleId) {
+        try {
+          const url =
+            `https://rest.api.bible/v1/bibles/${encodeURIComponent(bibleId)}/chapters/${bookId}.${chapter}` +
+            '?content-type=text&include-notes=false&include-titles=false&include-chapter-numbers=false&include-verse-numbers=true';
+          const r = await fetch(url, { headers: { 'api-key': apiBibleKey } });
+          if (r.ok) {
+            const data = await r.json();
+            const verses = parseBracketedVerses(String(data?.data?.content || ''));
+            if (verses.length > 0) {
+              return res.json({
+                translation,
+                bookId,
+                bookName,
+                chapter,
+                reference,
+                verses,
+                copyright: data?.data?.copyright || HELLOAO_COPYRIGHT[translation],
+              });
+            }
+          }
+        } catch (_) {
+          // Fall through cleanly to zero-key HelloAO source
+        }
+      }
+
+      const helloId = HELLOAO_IDS[translation];
+      const r = await fetch(
+        `https://bible.helloao.org/api/${helloId}/${encodeURIComponent(bookId)}/${chapter}.json`
+      );
+      if (!r.ok) {
+        return res.status(502).json({ error: `Public-domain API returned HTTP ${r.status}` });
+      }
+      const data = await r.json();
+      const verses = parseHelloAoVerses(data);
+      return res.json({
+        translation,
+        bookId,
+        bookName,
+        chapter,
+        reference,
+        verses,
+        copyright: HELLOAO_COPYRIGHT[translation],
+      });
+    }
+
+    // --- NKJV / CSB / NASB (API.Bible key required) ---
+    const keyedSet = ['NKJV', 'CSB', 'NASB'];
     if (keyedSet.includes(translation)) {
       const apiBibleKey = String(
         req.headers['x-api-bible-key'] || process.env.API_BIBLE_KEY || ''

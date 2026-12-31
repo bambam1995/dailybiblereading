@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Columns2,
   Copy,
+  ExternalLink,
   GitBranch,
   Headphones,
   Heart,
@@ -259,27 +260,60 @@ export const Reader: React.FC<ReaderProps> = ({
             {content.message}
           </p>
           <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+            <a
+              href={`https://www.biblegateway.com/passage/?search=${encodeURIComponent(content.reference)}&version=${encodeURIComponent(content.translation)}`}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm font-semibold bg-indigo-600 hover:bg-indigo-500 text-white transition-colors"
+            >
+              <ExternalLink className="w-4 h-4" />
+              Read {content.translation} on BibleGateway
+            </a>
             <button
               type="button"
               onClick={onOpenSettings}
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm font-medium bg-slate-900 dark:bg-slate-700 text-white hover:bg-slate-800 dark:hover:bg-slate-600 transition-colors"
             >
               <SettingsIcon className="w-4 h-4" />
-              Open API Settings
+              Add API Key
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400 pt-1">
+            <span>Or read in-app free:</span>
+            <button
+              type="button"
+              onClick={() => onUpdatePreferences({ translation: 'BSB' })}
+              className="px-2.5 py-1 rounded-lg font-semibold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/25 transition-colors"
+            >
+              BSB
             </button>
             <button
               type="button"
               onClick={() => onUpdatePreferences({ translation: 'KJV' })}
-              className="px-4 py-2 rounded-xl text-sm font-medium bg-emerald-600 hover:bg-emerald-500 text-white transition-colors"
+              className="px-2.5 py-1 rounded-lg font-semibold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/25 transition-colors"
             >
-              Switch to KJV
+              KJV
+            </button>
+            <button
+              type="button"
+              onClick={() => onUpdatePreferences({ translation: 'WEB' })}
+              className="px-2.5 py-1 rounded-lg font-semibold bg-sky-500/15 text-sky-700 dark:text-sky-300 hover:bg-sky-500/25 transition-colors"
+            >
+              WEB
+            </button>
+            <button
+              type="button"
+              onClick={() => onUpdatePreferences({ translation: 'ASV' })}
+              className="px-2.5 py-1 rounded-lg font-semibold bg-sky-500/15 text-sky-700 dark:text-sky-300 hover:bg-sky-500/25 transition-colors"
+            >
+              ASV
             </button>
             <button
               type="button"
               onClick={() => onUpdatePreferences({ translation: 'NET' })}
-              className="px-4 py-2 rounded-xl text-sm font-medium bg-sky-600 hover:bg-sky-500 text-white transition-colors"
+              className="px-2.5 py-1 rounded-lg font-semibold bg-sky-500/15 text-sky-700 dark:text-sky-300 hover:bg-sky-500/25 transition-colors"
             >
-              Switch to NET
+              NET
             </button>
           </div>
         </div>

@@ -129,7 +129,15 @@ export const Settings: React.FC<SettingsProps> = ({
   };
 
   const isTranslationConfigured = (code: string): boolean => {
-    if (code === 'KJV' || code === 'NET') return true;
+    if (
+      code === 'KJV' ||
+      code === 'NET' ||
+      code === 'BSB' ||
+      code === 'WEB' ||
+      code === 'ASV'
+    ) {
+      return true;
+    }
     if (code === 'ESV') {
       return Boolean(preferences.apiKeys.esvApiKey.trim() || apiStatus?.esvConfigured);
     }
@@ -533,7 +541,7 @@ export const Settings: React.FC<SettingsProps> = ({
                 Translations &amp; API Configuration
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                KJV and NET work immediately with no keys. For other versions, add your own free keys from{' '}
+                <strong>KJV, BSB, WEB, ASV, and NET</strong> work immediately with zero API keys. For <strong>ESV, NKJV, CSB, and NASB</strong>, add your own key from{' '}
                 <a
                   href="https://api.esv.org/"
                   target="_blank"
