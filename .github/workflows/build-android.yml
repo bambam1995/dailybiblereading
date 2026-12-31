@@ -47,7 +47,10 @@ jobs:
           chmod +x gradlew
           if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
             trap 'rm -f /tmp/selah-release.keystore' EXIT
-            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > /tmp/selah-release.keystore
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > /tmp/selah-release.keystore
+            export ANDROID_KEYSTORE_PASS="$(printf '%s' "$ANDROID_KEYSTORE_PASS" | tr -d '\r\n')"
+            export ANDROID_KEY_ALIAS="$(printf '%s' "$ANDROID_KEY_ALIAS" | tr -d '\r\n')"
+            export ANDROID_KEY_PASS="$(printf '%s' "$ANDROID_KEY_PASS" | tr -d '\r\n')"
             export ANDROID_KEYSTORE_PATH=/tmp/selah-release.keystore
             ./gradlew assembleRelease bundleRelease
             cp app/build/outputs/apk/release/app-release.apk ../Daily-Bible-Reading-Android.apk

@@ -7,8 +7,8 @@ android {
         applicationId "com.selahbible.tracker"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 7
-        versionName "1.0.6"
+        versionCode 8
+        versionName "1.0.7"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -22,9 +22,9 @@ android {
             if (keystorePath && new File(keystorePath).exists()) {
                 storeType "PKCS12"
                 storeFile file(keystorePath)
-                storePassword System.getenv("ANDROID_KEYSTORE_PASS")
-                keyAlias System.getenv("ANDROID_KEY_ALIAS")
-                keyPassword System.getenv("ANDROID_KEY_PASS")
+                storePassword System.getenv("ANDROID_KEYSTORE_PASS")?.trim()
+                keyAlias System.getenv("ANDROID_KEY_ALIAS")?.trim()
+                keyPassword System.getenv("ANDROID_KEY_PASS")?.trim()
             }
         }
     }
