@@ -631,7 +631,7 @@ export function App() {
   const readerChapterKey = chapterKey(state.lastOpened.bookId, state.lastOpened.chapter);
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-[#0b0f19] text-slate-900 dark:text-slate-100 transition-colors">
+    <div className="min-h-screen bg-slate-50 dark:bg-[#0b0f19] text-slate-900 dark:text-slate-100 transition-colors pt-safe">
       <Navigation
         activeView={activeView}
         onSelectView={(v) => {

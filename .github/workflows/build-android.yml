@@ -13,6 +13,8 @@ jobs:
   build-android:
     name: Build Android (.apk & .aab)
     runs-on: ubuntu-latest
+    env:
+      HAS_PLAY_KEY: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON != '' }}
 
     steps:
       - name: Checkout repository
@@ -68,6 +70,28 @@ jobs:
           name: Selah-PlayStore-AAB
           path: Selah-Daily-Bible-Tracker-PlayStore.aab
           retention-days: 30
+
+      - name: Publish AAB to Google Play (Internal Testing)
+        id: play_publish
+        if: env.HAS_PLAY_KEY == 'true' && hashFiles('Selah-Daily-Bible-Tracker-PlayStore.aab') != ''
+        continue-on-error: true
+        uses: r0adkll/upload-google-play@v1
+        with:
+          serviceAccountJsonPlainText: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
+          packageName: com.selahbible.tracker
+          releaseFiles: Selah-Daily-Bible-Tracker-PlayStore.aab
+          track: internal
+          status: completed
+
+      - name: Upload AAB to Google Play as Draft (fallback for new draft apps)
+        if: env.HAS_PLAY_KEY == 'true' && steps.play_publish.outcome == 'failure' && hashFiles('Selah-Daily-Bible-Tracker-PlayStore.aab') != ''
+        uses: r0adkll/upload-google-play@v1
+        with:
+          serviceAccountJsonPlainText: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
+          packageName: com.selahbible.tracker
+          releaseFiles: Selah-Daily-Bible-Tracker-PlayStore.aab
+          track: internal
+          status: draft
 
       - name: Upload Android APK Artifact
         uses: actions/upload-artifact@v4
