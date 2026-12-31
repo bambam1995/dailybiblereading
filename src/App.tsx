@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BookTracker } from './components/BookTracker';
 import { Dashboard } from './components/Dashboard';
 import { Navigation } from './components/Navigation';
@@ -50,6 +50,19 @@ import {
   isAndroidNativeApp,
   isDesktopApp,
 } from './services/updater';
+import {
+  deleteCloudState,
+  fetchCloudState,
+  flushCloudSyncNow,
+  mergeAppStates,
+  scheduleCloudSync,
+  signInWithGoogle,
+  signOutOfGoogle,
+  subscribeAuthState,
+  subscribeCloudState,
+  type CloudSyncStatus,
+  type CloudUser,
+} from './services/cloudSync';
 import type { DesktopUpdateState } from './vite-env';
 
 export function App() {
@@ -70,6 +83,21 @@ export function App() {
   );
   const [dismissedUpdateVer, setDismissedUpdateVer] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [cloudUser, setCloudUser] = useState<CloudUser | null>(null);
+  const [cloudSyncStatus, setCloudSyncStatus] = useState<CloudSyncStatus>('idle');
+  const [cloudBusy, setCloudBusy] = useState(false);
+
+  const stateRef = useRef<AppState>(state);
+  const activeProfileIdRef = useRef<string>(activeProfileId);
+  const lastCloudUpdatedAtRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    stateRef.current = state;
+  }, [state]);
+
+  useEffect(() => {
+    activeProfileIdRef.current = activeProfileId;
+  }, [activeProfileId]);
 
   const notify = useCallback((message: string) => {
     setToast(message);
@@ -243,6 +271,151 @@ export function App() {
     };
   }, [activeProfileId]);
 
+  // Subscribe to Firebase Google Auth state & live Firestore cross-device sync
+  useEffect(() => {
+    return subscribeAuthState((user) => {
+      setCloudUser(user);
+      if (!user) {
+        setCloudSyncStatus('idle');
+        lastCloudUpdatedAtRef.current = null;
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!cloudUser) return undefined;
+    let active = true;
+    const uid = cloudUser.uid;
+    setCloudSyncStatus('syncing');
+
+    const initSync = async () => {
+      try {
+        const remote = await fetchCloudState(uid);
+        if (!active) return;
+        const local = stateRef.current;
+        const profileId = activeProfileIdRef.current;
+        if (remote) {
+          const merged = mergeAppStates(local, remote);
+          saveLocalState(merged, profileId);
+          scheduleServerSync(merged, profileId);
+          setState(merged);
+          const savedAt = await flushCloudSyncNow(
+            uid,
+            merged,
+            setCloudSyncStatus,
+            (ts) => {
+              lastCloudUpdatedAtRef.current = ts;
+            }
+          );
+          if (savedAt) lastCloudUpdatedAtRef.current = merged.updatedAt;
+        } else {
+          const ok = await flushCloudSyncNow(uid, local, setCloudSyncStatus, (ts) => {
+            lastCloudUpdatedAtRef.current = ts;
+          });
+          if (ok) lastCloudUpdatedAtRef.current = local.updatedAt;
+        }
+      } catch {
+        if (active) setCloudSyncStatus(navigator.onLine ? 'error' : 'offline');
+      }
+    };
+
+    initSync();
+
+    const unsubSnapshot = subscribeCloudState(
+      uid,
+      (remote) => {
+        if (!active) return;
+        if (
+          lastCloudUpdatedAtRef.current &&
+          remote.updatedAt === lastCloudUpdatedAtRef.current
+        ) {
+          return;
+        }
+        const local = stateRef.current;
+        const remoteTs = Date.parse(remote.updatedAt || '') || 0;
+        const localTs = Date.parse(local.updatedAt || '') || 0;
+        if (remoteTs <= localTs) return;
+
+        lastCloudUpdatedAtRef.current = remote.updatedAt;
+        const profileId = activeProfileIdRef.current;
+        const withLocalKeys: AppState = {
+          ...remote,
+          preferences: {
+            ...remote.preferences,
+            apiKeys: local.preferences.apiKeys,
+          },
+        };
+        saveLocalState(withLocalKeys, profileId);
+        scheduleServerSync(withLocalKeys, profileId);
+        setState(withLocalKeys);
+        setCloudSyncStatus('synced');
+      },
+      () => {
+        if (active) setCloudSyncStatus(navigator.onLine ? 'error' : 'offline');
+      }
+    );
+
+    return () => {
+      active = false;
+      unsubSnapshot();
+    };
+  }, [cloudUser]);
+
+  const handleGoogleSignIn = useCallback(async () => {
+    setCloudBusy(true);
+    try {
+      const user = await signInWithGoogle();
+      notify(`Signed in as ${user.displayName || user.email || 'Google account'}`);
+    } catch (err) {
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        return;
+      }
+      notify(err instanceof Error ? err.message : 'Google Sign-In failed.');
+    } finally {
+      setCloudBusy(false);
+    }
+  }, [notify]);
+
+  const handleGoogleSignOut = useCallback(async () => {
+    setCloudBusy(true);
+    try {
+      await signOutOfGoogle();
+      notify('Signed out of Google Cloud Sync.');
+    } catch {
+      notify('Could not sign out right now.');
+    } finally {
+      setCloudBusy(false);
+    }
+  }, [notify]);
+
+  const handleSyncCloudNow = useCallback(async () => {
+    if (!cloudUser) return;
+    const ok = await flushCloudSyncNow(
+      cloudUser.uid,
+      stateRef.current,
+      setCloudSyncStatus,
+      (ts) => {
+        lastCloudUpdatedAtRef.current = ts;
+      }
+    );
+    notify(ok ? 'Synced to cloud!' : 'Unable to sync right now.');
+  }, [cloudUser, notify]);
+
+  const handleDeleteCloudData = useCallback(async () => {
+    if (!cloudUser) return;
+    setCloudBusy(true);
+    try {
+      await deleteCloudState(cloudUser.uid);
+      await signOutOfGoogle();
+      notify('Cloud copy deleted. Local progress is safe on this device.');
+    } catch {
+      notify('Could not delete cloud copy right now.');
+    } finally {
+      setCloudBusy(false);
+    }
+  }, [cloudUser, notify]);
+
   const commitState = useCallback(
     (updater: (prev: AppState) => AppState) => {
       setState((prev) => {
@@ -252,10 +425,15 @@ export function App() {
         };
         saveLocalState(next, activeProfileId);
         scheduleServerSync(next, activeProfileId);
+        if (cloudUser) {
+          scheduleCloudSync(cloudUser.uid, next, setCloudSyncStatus, (ts) => {
+            lastCloudUpdatedAtRef.current = ts;
+          });
+        }
         return next;
       });
     },
-    [activeProfileId]
+    [activeProfileId, cloudUser]
   );
 
   const handleSelectProfile = useCallback(
@@ -659,6 +837,8 @@ export function App() {
         activeProfileId={activeProfileId}
         onSelectProfile={handleSelectProfile}
         onCreateProfile={handleCreateProfile}
+        cloudUser={cloudUser}
+        cloudSyncStatus={cloudSyncStatus}
       />
 
       <div className="md:pl-64 pb-20 md:pb-0">
@@ -808,6 +988,13 @@ export function App() {
             onReplaceState={handleReplaceState}
             onResetAll={handleResetAll}
             onNotify={notify}
+            cloudUser={cloudUser}
+            cloudSyncStatus={cloudSyncStatus}
+            cloudBusy={cloudBusy}
+            onGoogleSignIn={handleGoogleSignIn}
+            onGoogleSignOut={handleGoogleSignOut}
+            onSyncCloudNow={handleSyncCloudNow}
+            onDeleteCloudData={handleDeleteCloudData}
           />
         )}
       </div>

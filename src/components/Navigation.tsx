@@ -2,12 +2,14 @@ import React from 'react';
 import {
   BookMarked,
   BookOpen,
+  Cloud,
   LayoutDashboard,
   Library,
   Moon,
   Settings,
   Sun,
 } from 'lucide-react';
+import type { CloudSyncStatus, CloudUser } from '../services/cloudSync';
 import type { AppView, ProfileColor, ProfileSummary } from '../types/bible';
 import { ProfileSwitcher } from './ProfileSwitcher';
 
@@ -24,6 +26,8 @@ interface NavigationProps {
   activeProfileId: string;
   onSelectProfile: (id: string) => void;
   onCreateProfile: (name: string, color: ProfileColor) => void;
+  cloudUser?: CloudUser | null;
+  cloudSyncStatus?: CloudSyncStatus;
 }
 
 const NAV_ITEMS: { id: AppView; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
@@ -47,6 +51,8 @@ export const Navigation: React.FC<NavigationProps> = ({
   activeProfileId,
   onSelectProfile,
   onCreateProfile,
+  cloudUser,
+  cloudSyncStatus,
 }) => {
   return (
     <>
@@ -134,6 +140,21 @@ export const Navigation: React.FC<NavigationProps> = ({
             </span>
             <span>{streak}d streak</span>
           </div>
+          {cloudUser && (
+            <button
+              type="button"
+              onClick={() => onSelectView('settings')}
+              className="mt-2.5 pt-2.5 border-t border-slate-200/80 dark:border-slate-700/60 w-full flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 transition-colors"
+            >
+              <span className="inline-flex items-center gap-1.5 truncate">
+                <Cloud className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                <span className="truncate">{cloudUser.displayName || cloudUser.email || 'Synced'}</span>
+              </span>
+              <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 shrink-0">
+                {cloudSyncStatus === 'syncing' ? 'Syncing' : 'Synced'}
+              </span>
+            </button>
+          )}
         </div>
       </aside>
 

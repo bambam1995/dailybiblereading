@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { BookOpen, Calendar, Check, Database, Download, ExternalLink, Loader2, Moon, Plus, RefreshCw, RotateCcw, Sparkles, Sun, Trash2, Upload, Users, Wifi } from 'lucide-react';
+import { BookOpen, Calendar, Check, Cloud, CloudOff, Database, Download, ExternalLink, Loader2, LogOut, Moon, Plus, RefreshCw, RotateCcw, Sparkles, Sun, Trash2, Upload, Users, Wifi } from 'lucide-react';
+import type { CloudSyncStatus, CloudUser } from '../services/cloudSync';
 import {
   clearChapterCache,
   getCacheStats,
@@ -49,6 +50,13 @@ interface SettingsProps {
   onReplaceState: (newState: AppState, message: string) => void;
   onResetAll: () => void;
   onNotify: (message: string) => void;
+  cloudUser: CloudUser | null;
+  cloudSyncStatus: CloudSyncStatus;
+  cloudBusy: boolean;
+  onGoogleSignIn: () => void;
+  onGoogleSignOut: () => void;
+  onSyncCloudNow: () => void;
+  onDeleteCloudData: () => void;
 }
 
 interface NetworkInfo {
@@ -76,6 +84,13 @@ export const Settings: React.FC<SettingsProps> = ({
   onReplaceState,
   onResetAll,
   onNotify,
+  cloudUser,
+  cloudSyncStatus,
+  cloudBusy,
+  onGoogleSignIn,
+  onGoogleSignOut,
+  onSyncCloudNow,
+  onDeleteCloudData,
 }) => {
   const { preferences } = state;
   const activeProfile = profiles.find((p) => p.id === activeProfileId);
@@ -83,6 +98,7 @@ export const Settings: React.FC<SettingsProps> = ({
   const [cacheStats, setCacheStats] = useState(getCacheStats());
   const [networkInfo, setNetworkInfo] = useState<NetworkInfo | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [confirmDeleteCloud, setConfirmDeleteCloud] = useState(false);
   const [syncUrlInput, setSyncUrlInput] = useState(() => getSyncServerUrl());
 
   // Add/rename profile UI
@@ -138,6 +154,154 @@ export const Settings: React.FC<SettingsProps> = ({
           .
         </p>
       </header>
+
+      {/* Cloud Sync (Google Sign-In) */}
+      <section className="rounded-2xl bg-white dark:bg-[#1e293b] border border-slate-200 dark:border-slate-700/70 p-5 sm:p-6 space-y-4 shadow-sm">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            {cloudSyncStatus === 'offline' || cloudSyncStatus === 'error' ? (
+              <CloudOff className="w-5 h-5 text-amber-500 mt-0.5" />
+            ) : (
+              <Cloud className="w-5 h-5 text-sky-500 mt-0.5" />
+            )}
+            <div>
+              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                Cloud Sync (Google Sign-In)
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Optional — keep your reading progress, notes, highlights, and prayers synced across your phone, tablet, and computer.
+              </p>
+            </div>
+          </div>
+
+          {cloudUser && (
+            <span
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold ${
+                cloudSyncStatus === 'syncing'
+                  ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                  : cloudSyncStatus === 'error' || cloudSyncStatus === 'offline'
+                    ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                    : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+              }`}
+            >
+              {cloudSyncStatus === 'syncing' && <Loader2 className="w-3 h-3 animate-spin" />}
+              {cloudSyncStatus === 'syncing'
+                ? 'Syncing…'
+                : cloudSyncStatus === 'offline'
+                  ? 'Offline'
+                  : cloudSyncStatus === 'error'
+                    ? 'Sync paused'
+                    : 'Synced'}
+            </span>
+          )}
+        </div>
+
+        {cloudUser ? (
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl bg-slate-50 dark:bg-[#0f172a]/80 border border-slate-200/80 dark:border-slate-700/70">
+              <div className="flex items-center gap-3 min-w-0">
+                {cloudUser.photoURL ? (
+                  <img
+                    src={cloudUser.photoURL}
+                    alt=""
+                    className="w-9 h-9 rounded-full object-cover ring-1 ring-emerald-500/40 shrink-0"
+                  />
+                ) : (
+                  <div className="w-9 h-9 rounded-full bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 flex items-center justify-center text-sm font-bold shrink-0">
+                    {(cloudUser.displayName || cloudUser.email || 'G').charAt(0).toUpperCase()}
+                  </div>
+                )}
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                    {cloudUser.displayName || 'Google Account'}
+                  </div>
+                  {cloudUser.email && (
+                    <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                      {cloudUser.email}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={cloudBusy || cloudSyncStatus === 'syncing'}
+                  onClick={onSyncCloudNow}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white transition-colors"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${cloudSyncStatus === 'syncing' ? 'animate-spin' : ''}`} />
+                  Sync Now
+                </button>
+                <button
+                  type="button"
+                  disabled={cloudBusy}
+                  onClick={onGoogleSignOut}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-300 dark:hover:bg-slate-700 disabled:opacity-50 transition-colors"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  Sign Out
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="text-slate-500 dark:text-slate-400">
+                API keys stay strictly on your device and are never uploaded.
+              </span>
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteCloud(true)}
+                className="text-rose-600 dark:text-rose-400 hover:underline font-medium"
+              >
+                Delete Cloud Copy
+              </button>
+            </div>
+
+            {confirmDeleteCloud && (
+              <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 flex flex-wrap items-center justify-between gap-3">
+                <span className="text-xs font-medium text-rose-800 dark:text-rose-200">
+                  Delete your synced cloud copy and sign out? Local data on this device stays safe.
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteCloud(false)}
+                    className="px-3 py-1.5 rounded-lg text-xs font-medium bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={cloudBusy}
+                    onClick={() => {
+                      setConfirmDeleteCloud(false);
+                      onDeleteCloudData();
+                    }}
+                    className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-rose-600 hover:bg-rose-500 text-white disabled:opacity-50"
+                  >
+                    Delete Cloud Copy
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        ) : (
+          <button
+            type="button"
+            disabled={cloudBusy}
+            onClick={onGoogleSignIn}
+            className="inline-flex items-center justify-center gap-2.5 px-4 py-2.5 rounded-xl text-sm font-semibold bg-white hover:bg-slate-100 text-slate-900 border border-slate-300 dark:border-slate-600 shadow-sm disabled:opacity-50 transition-colors"
+          >
+            {cloudBusy ? (
+              <Loader2 className="w-4 h-4 animate-spin text-slate-700" />
+            ) : (
+              <Cloud className="w-4 h-4 text-sky-600" />
+            )}
+            {cloudBusy ? 'Signing in…' : 'Sign in with Google'}
+          </button>
+        )}
+      </section>
 
       {/* Household Profiles Management */}
       <section className="rounded-2xl bg-white dark:bg-[#1e293b] border border-slate-200 dark:border-slate-700/70 p-5 sm:p-6 space-y-4 shadow-sm">

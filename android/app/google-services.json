@@ -1,0 +1,71 @@
+{
+  "project_info": {
+    "project_number": "1010591408436",
+    "project_id": "selah-bible-tracker",
+    "storage_bucket": "selah-bible-tracker.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:1010591408436:android:324b9b7ed5b21810eac561",
+        "android_client_info": {
+          "package_name": "com.selahbible.tracker"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "1010591408436-gfo6rsvkt61l5hfqqfekgidmbausludr.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.selahbible.tracker",
+            "certificate_hash": "fe49e6e0a81037bfef26df99514df7840fbfcb6d"
+          }
+        },
+        {
+          "client_id": "1010591408436-k08mo605u2pig3m3til4831kc2t8t0g7.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.selahbible.tracker",
+            "certificate_hash": "8e8a14cc2dac4c7475d004963d73e726d306f67a"
+          }
+        },
+        {
+          "client_id": "1010591408436-rak259vmnodogjmbs3bupe4kpsd9mb8q.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.selahbible.tracker",
+            "certificate_hash": "06ea73923d4819b065108ee462f2c1fc4a6169b8"
+          }
+        },
+        {
+          "client_id": "1010591408436-u2tkdr6ta29f847usjr65c48rt0u2kls.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.selahbible.tracker",
+            "certificate_hash": "01b9acdad02cad152e002a1baac5f2b5d25b5e04"
+          }
+        },
+        {
+          "client_id": "1010591408436-lu1g7arjjq69gi1qbr8v8q0tcvn4a965.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAawyKziYWSZkrnu4oD5g4Xngmz7sQRdi4"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "1010591408436-lu1g7arjjq69gi1qbr8v8q0tcvn4a965.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

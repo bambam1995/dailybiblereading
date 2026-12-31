@@ -342,8 +342,14 @@ function createWindow(url) {
     }
   });
 
-  // Open external links in default browser
+  // Allow Firebase Google Sign-In OAuth popups; open all other external links in default browser
   mainWindow.webContents.setWindowOpenHandler(({ url: targetUrl }) => {
+    if (
+      targetUrl.startsWith('https://selah-bible-tracker.firebaseapp.com/__/auth') ||
+      targetUrl.startsWith('https://accounts.google.com/')
+    ) {
+      return { action: 'allow' };
+    }
     if (
       (targetUrl.startsWith('http://') || targetUrl.startsWith('https://')) &&
       (!serverUrl || !targetUrl.startsWith(serverUrl))

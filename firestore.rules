@@ -1,0 +1,245 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// Project: selah-bible-tracker (Selah: Daily Bible Tracker)
+//
+// This security rules file assumes the following data structure:
+//
+// Collection: users
+// Document ID: {userId} (must match Firebase Auth request.auth.uid)
+// Access: Strict owner-only get/create/update/delete; list disallowed.
+//
+// Top-level fields (strictly required, no extraneous fields allowed):
+//   - version: int (required, 1..100) - sync wrapper schema version
+//   - updatedAt: string (required, 1..64 chars) - ISO-8601 client sync timestamp
+//   - state: map (required) - synced AppState payload:
+//       - version: int (required, 1..100) - AppState schema version
+//       - updatedAt: string (required, 1..64 chars) - ISO-8601 state timestamp
+//       - preferences: map (optional) - AppPreferences (strictly allowed keys):
+//           - theme: string (optional, 'dark' | 'light')
+//           - startDate: string (optional, 1..32 chars, YYYY-MM-DD)
+//           - plan: string (optional, ReadingPlanId enum)
+//           - translation: string (optional, TranslationCode enum)
+//           - compareEnabled: bool (optional)
+//           - compareTranslation: string (optional, TranslationCode enum)
+//           - compareLayout: string (optional, 'split' | 'interleaved')
+//           - fontFamily: string (optional, 'serif' | 'sans')
+//           - fontSize: string (optional, 'sm' | 'md' | 'lg' | 'xl')
+//           - strongsEnabled: bool (optional)
+//           - catchUp: map (optional):
+//               - mode: string (optional, 'none' | 'rebalance')
+//               - targetEndDate: string | null (optional, <= 32 chars)
+//           - apiKeys: map (optional; client strips values to empty strings before upload;
+//               non-empty values are rejected to prevent secret leakage)
+//       - chapters: map (required, <= 2000 entries) - ChapterProgress keyed by e.g. 'GEN:1'
+//           (Bible has 1,189 chapters; 2,000 leaves safe headroom while bounding bloat)
+//       - annotations: map (required, <= 10000 entries) - VerseAnnotation keyed by e.g. 'JHN:3:16'
+//       - prayers: list (required, <= 1000 entries) - PrayerItem entries
+//       - lastOpened: map (required, exact keys):
+//           - bookId: string (required, 1..16 chars, e.g. 'GEN')
+//           - chapter: int (required, 1..200)
+//
+// Notes on Firestore Rules CEL limitations:
+//   - CEL cannot iterate arbitrary map keys or list elements, so individual entry schemas
+//     inside `chapters`, `annotations`, and `prayers` are normalized client-side and bounded
+//     in count here plus by Firestore's hard 1 MiB document size limit.
+//   - Ownership is enforced strictly by the document path `{userId}` matching
+//     `request.auth.uid`; no `uid`/`role`/`isAdmin` field is accepted inside documents.
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the request is from an authenticated Firebase Auth user.
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if the authenticated user owns the path identified by userId.
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Validate a non-empty bounded string.
+    function isBoundedString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    // Validate an integer within inclusive bounds.
+    function isIntInRange(val, minVal, maxVal) {
+      return val is int && val >= minVal && val <= maxVal;
+    }
+
+    // Validate that an optional map field is either omitted or an empty string.
+    function isEmptyOptionalString(mapData, key) {
+      return !(key in mapData) || (mapData[key] is string && mapData[key].size() == 0);
+    }
+
+    // ===============================================================
+    // Domain Validators (enforced on BOTH create and update)
+    // ===============================================================
+
+    function isValidCatchUp(catchUp) {
+      return catchUp is map
+        && catchUp.keys().hasOnly(['mode', 'targetEndDate'])
+        && (!('mode' in catchUp) || catchUp.mode in ['none', 'rebalance'])
+        && (!('targetEndDate' in catchUp)
+            || catchUp.targetEndDate == null
+            || (catchUp.targetEndDate is string && catchUp.targetEndDate.size() <= 32));
+    }
+
+    // Prevent accidental persistence of API keys in cloud-synced documents.
+    function isValidStrippedApiKeys(apiKeys) {
+      let allowedKeys = [
+        'esvApiKey',
+        'apiBibleKey',
+        'apiBibleNkjvId',
+        'apiBibleCsbId',
+        'apiBibleNasbId',
+        'apiBibleBsbId',
+        'apiBibleWebId',
+        'apiBibleAsvId',
+        'apiBibleKjvId'
+      ];
+      return apiKeys is map
+        && apiKeys.keys().hasOnly(allowedKeys)
+        && isEmptyOptionalString(apiKeys, 'esvApiKey')
+        && isEmptyOptionalString(apiKeys, 'apiBibleKey')
+        && isEmptyOptionalString(apiKeys, 'apiBibleNkjvId')
+        && isEmptyOptionalString(apiKeys, 'apiBibleCsbId')
+        && isEmptyOptionalString(apiKeys, 'apiBibleNasbId')
+        && isEmptyOptionalString(apiKeys, 'apiBibleBsbId')
+        && isEmptyOptionalString(apiKeys, 'apiBibleWebId')
+        && isEmptyOptionalString(apiKeys, 'apiBibleAsvId')
+        && isEmptyOptionalString(apiKeys, 'apiBibleKjvId');
+    }
+
+    function isValidPreferences(prefs) {
+      let validThemes = ['dark', 'light'];
+      let validPlans = [
+        'canonical',
+        'blended',
+        'mcheyne',
+        'chronological',
+        'nt90',
+        'psalms_proverbs',
+        'custom'
+      ];
+      let validTranslations = [
+        'KJV',
+        'NKJV',
+        'ESV',
+        'CSB',
+        'NASB',
+        'BSB',
+        'WEB',
+        'ASV',
+        'NET'
+      ];
+      let validCompareLayouts = ['split', 'interleaved'];
+      let validFontFamilies = ['serif', 'sans'];
+      let validFontSizes = ['sm', 'md', 'lg', 'xl'];
+
+      return prefs is map
+        && prefs.keys().hasOnly([
+          'theme',
+          'startDate',
+          'plan',
+          'translation',
+          'compareEnabled',
+          'compareTranslation',
+          'compareLayout',
+          'fontFamily',
+          'fontSize',
+          'strongsEnabled',
+          'catchUp',
+          'apiKeys'
+        ])
+        && (!('theme' in prefs) || prefs.theme in validThemes)
+        && (!('startDate' in prefs) || isBoundedString(prefs.startDate, 1, 32))
+        && (!('plan' in prefs) || prefs.plan in validPlans)
+        && (!('translation' in prefs) || prefs.translation in validTranslations)
+        && (!('compareEnabled' in prefs) || prefs.compareEnabled is bool)
+        && (!('compareTranslation' in prefs) || prefs.compareTranslation in validTranslations)
+        && (!('compareLayout' in prefs) || prefs.compareLayout in validCompareLayouts)
+        && (!('fontFamily' in prefs) || prefs.fontFamily in validFontFamilies)
+        && (!('fontSize' in prefs) || prefs.fontSize in validFontSizes)
+        && (!('strongsEnabled' in prefs) || prefs.strongsEnabled is bool)
+        && (!('catchUp' in prefs) || isValidCatchUp(prefs.catchUp))
+        && (!('apiKeys' in prefs) || isValidStrippedApiKeys(prefs.apiKeys));
+    }
+
+    function isValidLastOpened(lastOpened) {
+      return lastOpened is map
+        && lastOpened.keys().hasAll(['bookId', 'chapter'])
+        && lastOpened.keys().hasOnly(['bookId', 'chapter'])
+        && isBoundedString(lastOpened.bookId, 1, 16)
+        && isIntInRange(lastOpened.chapter, 1, 200);
+    }
+
+    function isValidAppState(state) {
+      return state is map
+        && state.keys().hasAll([
+          'version',
+          'updatedAt',
+          'chapters',
+          'annotations',
+          'prayers',
+          'lastOpened'
+        ])
+        && state.keys().hasOnly([
+          'version',
+          'updatedAt',
+          'preferences',
+          'chapters',
+          'annotations',
+          'prayers',
+          'lastOpened'
+        ])
+        && isIntInRange(state.version, 1, 100)
+        && isBoundedString(state.updatedAt, 1, 64)
+        && (!('preferences' in state) || isValidPreferences(state.preferences))
+        && state.chapters is map
+        && state.chapters.size() <= 2000
+        && state.annotations is map
+        && state.annotations.size() <= 10000
+        && state.prayers is list
+        && state.prayers.size() <= 1000
+        && isValidLastOpened(state.lastOpened);
+    }
+
+    function isValidUserStateDoc(data) {
+      return data.keys().hasAll(['version', 'updatedAt', 'state'])
+        && data.keys().hasOnly(['version', 'updatedAt', 'state'])
+        && isIntInRange(data.version, 1, 100)
+        && isBoundedString(data.updatedAt, 1, 64)
+        && isValidAppState(data.state);
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // Per-user synced reading tracker state document.
+    match /users/{userId} {
+      allow get: if isOwner(userId);
+      allow list: if false;
+      allow create: if isOwner(userId) && isValidUserStateDoc(request.resource.data);
+      allow update: if isOwner(userId) && isValidUserStateDoc(request.resource.data);
+      allow delete: if isOwner(userId);
+    }
+
+    // Default deny all other collections, subcollections, and paths.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
