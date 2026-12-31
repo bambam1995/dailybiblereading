@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   ArrowRight,
   BookOpen,
+  BookOpenCheck,
   Bookmark,
   Check,
   CheckCheck,
@@ -67,6 +68,9 @@ interface DashboardProps {
   onOpenSettings?: () => void;
   onOpenFamilyPrayers?: () => void;
   onCopyFamilyInvite?: (code: string) => void;
+  completedStudiesCount?: number;
+  totalStudiesCount?: number;
+  onOpenStudies?: () => void;
 }
 
 const STARTER_PASSAGES = [
@@ -105,6 +109,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
   onOpenSettings,
   onOpenFamilyPrayers,
   onCopyFamilyInvite,
+  completedStudiesCount = 0,
+  totalStudiesCount = 0,
+  onOpenStudies,
 }) => {
   const [showCatchUpModal, setShowCatchUpModal] = useState(false);
 
@@ -387,6 +394,38 @@ export const Dashboard: React.FC<DashboardProps> = ({
           <ReadingHeatmap chapters={chapters} />
         </div>
       </div>
+
+      {/* Apostolic Oneness Bible Studies Quick Access */}
+      {onOpenStudies && totalStudiesCount > 0 && (
+        <section className="rounded-2xl bg-gradient-to-r from-emerald-500/8 via-white to-sky-500/8 dark:from-emerald-500/12 dark:via-[#1e293b] dark:to-sky-500/12 border border-emerald-500/25 p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3 shadow-sm">
+          <div className="flex items-start gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center ring-1 ring-emerald-500/25 shrink-0">
+              <BookOpenCheck className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100">
+                  Apostolic Bible Studies
+                </h3>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 tabular-nums">
+                  {completedStudiesCount} / {totalStudiesCount} lessons
+                </span>
+              </div>
+              <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
+                Oneness of God · Jesus’ Name Baptism · Holy Ghost · New Birth · OT→NT Titles Chart
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenStudies}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white transition-colors shrink-0"
+          >
+            Open Studies
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+        </section>
+      )}
 
       {/* Quick Resume + Bookmarks / Starters */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 md:gap-5">

@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   ArrowRight,
   Bookmark,
+  BookOpenCheck,
   Check,
   CheckCircle2,
   ChevronLeft,
@@ -36,8 +37,9 @@ import type {
   VerseAnnotation,
 } from '../types/bible';
 import { PROFILE_COLOR_STYLES } from './ProfileSwitcher';
+import { ApostolicStudies } from './ApostolicStudies';
 
-type StudyTab = 'search' | 'strongs' | 'highlights' | 'notes' | 'prayers';
+type StudyTab = 'studies' | 'search' | 'strongs' | 'highlights' | 'notes' | 'prayers';
 
 const STRONGS_STARTERS: { code: string; label: string }[] = [
   { code: 'G26', label: 'Agape' },
@@ -71,6 +73,8 @@ interface StudyHubProps {
   onToggleFamilyPrayerAnswered?: (prayer: FamilyPrayerItem) => void;
   onToggleFamilyPrayerPrayed?: (prayer: FamilyPrayerItem) => void;
   onDeleteFamilyPrayer?: (prayerId: string) => void;
+  activeProfileId?: string;
+  onStudyProgressChange?: (completedCount: number) => void;
 }
 
 const HIGHLIGHT_PILL_STYLES: Record<HighlightColor, string> = {
@@ -103,6 +107,8 @@ export const StudyHub: React.FC<StudyHubProps> = ({
   onToggleFamilyPrayerAnswered,
   onToggleFamilyPrayerPrayed,
   onDeleteFamilyPrayer,
+  activeProfileId = 'default',
+  onStudyProgressChange,
 }) => {
   const [tab, setTab] = useState<StudyTab>('search');
 
@@ -334,6 +340,7 @@ export const StudyHub: React.FC<StudyHubProps> = ({
 
   const tabs: { id: StudyTab; label: string; icon: React.ComponentType<{ className?: string }>; count?: number }[] = [
     { id: 'search', label: 'Search', icon: Search },
+    { id: 'studies', label: 'Studies', icon: BookOpenCheck },
     { id: 'strongs', label: "Strong's", icon: Languages },
     { id: 'highlights', label: 'Highlights', icon: Highlighter, count: Object.keys(annotations).length },
     { id: 'notes', label: 'Reflections', icon: FileText, count: reflectionItems.length },
@@ -388,6 +395,21 @@ export const StudyHub: React.FC<StudyHubProps> = ({
           );
         })}
       </div>
+
+      {/* TAB: APOSTOLIC ONENESS BIBLE STUDIES */}
+      {tab === 'studies' && (
+        <ApostolicStudies
+          preferences={preferences}
+          activeProfileId={activeProfileId}
+          onOpenPassage={onOpenPassage}
+          onLookupStrongs={(code) => {
+            setTab('strongs');
+            runStrongsLookup(code);
+          }}
+          onProgressChange={onStudyProgressChange}
+          onNotify={onNotify}
+        />
+      )}
 
       {/* TAB 1: KEYWORD SEARCH */}
       {tab === 'search' && (

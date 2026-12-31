@@ -1,6 +1,6 @@
 import type { DesktopUpdateState } from '../vite-env';
 
-export const APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.1.5';
+export const APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.1.6';
 export const GITHUB_REPO_OWNER = 'bambam1995';
 export const GITHUB_REPO_NAME = 'dailybiblereading';
 export const PLAY_STORE_PACKAGE_ID = 'com.selahbible.tracker';

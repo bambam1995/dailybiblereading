@@ -8,6 +8,10 @@ import { StudyHub } from './components/StudyHub';
 import { VerseCardModal, type VerseCardTarget } from './components/VerseCardModal';
 import { chapterKey, getBookById } from './data/bibleBooks';
 import {
+  TOTAL_APOSTOLIC_LESSONS,
+  countCompletedApostolicLessons,
+} from './data/apostolicStudies';
+import {
   DEFAULT_PROFILES,
   apiUrl,
   cancelAndFlushPendingSync,
@@ -101,10 +105,13 @@ export function App() {
     nonce: number;
   } | null>(null);
   const [pendingStudyTab, setPendingStudyTab] = useState<{
-    tab: 'search' | 'strongs' | 'highlights' | 'notes' | 'prayers';
+    tab: 'studies' | 'search' | 'strongs' | 'highlights' | 'notes' | 'prayers';
     prayerScope?: 'personal' | 'family';
     nonce: number;
   } | null>(null);
+  const [completedStudiesCount, setCompletedStudiesCount] = useState<number>(() =>
+    countCompletedApostolicLessons(getActiveProfileId())
+  );
   const [verseCardTarget, setVerseCardTarget] = useState<VerseCardTarget | null>(null);
   const [updateState, setUpdateState] = useState<DesktopUpdateState>(() =>
     createInitialUpdateState()
@@ -131,6 +138,7 @@ export function App() {
 
   useEffect(() => {
     activeProfileIdRef.current = activeProfileId;
+    setCompletedStudiesCount(countCompletedApostolicLessons(activeProfileId));
   }, [activeProfileId]);
 
   const notify = useCallback((message: string) => {
@@ -1218,6 +1226,11 @@ export function App() {
     setActiveView('study');
   }, []);
 
+  const handleOpenStudies = useCallback(() => {
+    setPendingStudyTab({ tab: 'studies', nonce: Date.now() });
+    setActiveView('study');
+  }, []);
+
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-[#0b0f19] text-slate-900 dark:text-slate-100 transition-colors pt-safe">
       <Navigation
@@ -1315,6 +1328,9 @@ export function App() {
             onOpenSettings={() => setActiveView('settings')}
             onOpenFamilyPrayers={handleOpenFamilyPrayers}
             onCopyFamilyInvite={handleCopyFamilyInvite}
+            completedStudiesCount={completedStudiesCount}
+            totalStudiesCount={TOTAL_APOSTOLIC_LESSONS}
+            onOpenStudies={handleOpenStudies}
           />
         )}
 
@@ -1382,6 +1398,8 @@ export function App() {
             onToggleFamilyPrayerAnswered={handleToggleFamilyPrayerAnswered}
             onToggleFamilyPrayerPrayed={handleToggleFamilyPrayerPrayed}
             onDeleteFamilyPrayer={handleDeleteFamilyPrayer}
+            activeProfileId={activeProfileId}
+            onStudyProgressChange={setCompletedStudiesCount}
           />
         )}
 

@@ -278,3 +278,75 @@ export interface FamilyPrayerItem {
   answeredAt?: string;
   updatedAt: string;
 }
+
+export type ApostolicStudyAccent = 'emerald' | 'sky' | 'amber' | 'rose' | 'indigo';
+
+export interface StudyVerseRef {
+  bookId: string;
+  chapter: number;
+  verse: number;
+  endVerse?: number;
+  label: string;
+  takeaway: string;
+}
+
+export interface StudyStrongsLink {
+  code: string;
+  word: string;
+  note: string;
+}
+
+export interface ApostolicLessonPoint {
+  heading: string;
+  explanation: string;
+  keyInsight?: string;
+  verses: StudyVerseRef[];
+}
+
+export interface ApostolicLesson {
+  id: string;
+  number: number;
+  title: string;
+  subtitle: string;
+  keyVerse: StudyVerseRef;
+  overview: string;
+  points: ApostolicLessonPoint[];
+  commonQuestion?: {
+    question: string;
+    answer: string;
+  };
+  lifeApplication?: string;
+  strongsWords: StudyStrongsLink[];
+  reflectionQuestions: string[];
+  prayerFocus: string;
+}
+
+export interface ApostolicStudySeries {
+  id: string;
+  title: string;
+  shortTitle: string;
+  badge: string;
+  accent: ApostolicStudyAccent;
+  description: string;
+  estimatedMinutes: number;
+  lessons: ApostolicLesson[];
+}
+
+export interface JesusTitleComparison {
+  title: string;
+  otRef: StudyVerseRef;
+  ntRef: StudyVerseRef;
+  summary: string;
+}
+
+export interface ScriptureChainTopic {
+  id: string;
+  title: string;
+  description: string;
+  refs: StudyVerseRef[];
+}
+
+export interface ApostolicStudyProgress {
+  completedLessons: Record<string, string>;
+  notes: Record<string, string>;
+}
