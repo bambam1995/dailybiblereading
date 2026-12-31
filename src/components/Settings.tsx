@@ -1,27 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { BookOpen, Calendar, Check, Database, Download, ExternalLink, Loader2, Moon, Plus, RefreshCw, RotateCcw, Sparkles, Sun, Trash2, Upload, Users, Wifi } from 'lucide-react';
 import {
-  Calendar,
-  Check,
-  Database,
-  Download,
-  ExternalLink,
-  KeyRound,
-  Loader2,
-  Moon,
-  Plus,
-  RefreshCw,
-  RotateCcw,
-  Sparkles,
-  Sun,
-  Trash2,
-  Upload,
-  Users,
-  Wifi,
-} from 'lucide-react';
-import {
-  TRANSLATIONS,
   clearChapterCache,
-  fetchServerApiStatus,
   getCacheStats,
 } from '../services/bibleApi';
 import {
@@ -33,13 +13,12 @@ import {
   apiUrl,
 } from '../services/storage';
 import type {
-  ApiKeyConfig,
   AppPreferences,
   AppState,
   FontSize,
   ProfileColor,
   ProfileSummary,
-  ServerApiStatus,
+  TranslationMeta,
 } from '../types/bible';
 import { getJan1OfYear, toLocalDateString } from '../utils/dateStats';
 import { READING_PLANS } from '../utils/readingPlans';
@@ -55,6 +34,7 @@ interface SettingsProps {
   state: AppState;
   profiles: ProfileSummary[];
   activeProfileId: string;
+  availableTranslations: TranslationMeta[];
   updateState: DesktopUpdateState;
   onCheckUpdates: () => void;
   onDownloadUpdate: () => void;
@@ -64,7 +44,6 @@ interface SettingsProps {
   onRenameProfile: (id: string, name: string, color: ProfileColor) => void;
   onDeleteProfile: (id: string) => void;
   onUpdatePreferences: (partial: Partial<AppPreferences>) => void;
-  onUpdateApiKeys: (partial: Partial<ApiKeyConfig>) => void;
   onReplaceState: (newState: AppState, message: string) => void;
   onResetAll: () => void;
   onNotify: (message: string) => void;
@@ -82,6 +61,7 @@ export const Settings: React.FC<SettingsProps> = ({
   state,
   profiles,
   activeProfileId,
+  availableTranslations,
   updateState,
   onCheckUpdates,
   onDownloadUpdate,
@@ -91,7 +71,6 @@ export const Settings: React.FC<SettingsProps> = ({
   onRenameProfile,
   onDeleteProfile,
   onUpdatePreferences,
-  onUpdateApiKeys,
   onReplaceState,
   onResetAll,
   onNotify,
@@ -100,7 +79,6 @@ export const Settings: React.FC<SettingsProps> = ({
   const activeProfile = profiles.find((p) => p.id === activeProfileId);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [cacheStats, setCacheStats] = useState(getCacheStats());
-  const [apiStatus, setApiStatus] = useState<ServerApiStatus | null>(null);
   const [networkInfo, setNetworkInfo] = useState<NetworkInfo | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
   const [syncUrlInput, setSyncUrlInput] = useState(() => getSyncServerUrl());
@@ -113,7 +91,6 @@ export const Settings: React.FC<SettingsProps> = ({
   const [editColor, setEditColor] = useState<ProfileColor>('emerald');
 
   useEffect(() => {
-    fetchServerApiStatus().then(setApiStatus);
     fetch(apiUrl('/api/network'))
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
@@ -143,58 +120,6 @@ export const Settings: React.FC<SettingsProps> = ({
     clearChapterCache();
     setCacheStats(getCacheStats());
     onNotify('Offline chapter cache cleared.');
-  };
-
-  const isTranslationConfigured = (code: string): boolean => {
-    if (
-      code === 'KJV' ||
-      code === 'NET' ||
-      code === 'BSB' ||
-      code === 'WEB' ||
-      code === 'ASV'
-    ) {
-      return true;
-    }
-    if (code === 'ESV') {
-      return Boolean(preferences.apiKeys.esvApiKey.trim() || apiStatus?.esvConfigured);
-    }
-    if (code === 'NKJV') {
-      return Boolean(
-        (preferences.apiKeys.apiBibleKey.trim() || apiStatus?.apiBibleConfigured) &&
-          (preferences.apiKeys.apiBibleNkjvId.trim() || apiStatus?.nkjvIdConfigured)
-      );
-    }
-    if (code === 'CSB') {
-      return Boolean(
-        (preferences.apiKeys.apiBibleKey.trim() || apiStatus?.apiBibleConfigured) &&
-          (preferences.apiKeys.apiBibleCsbId.trim() || apiStatus?.csbIdConfigured)
-      );
-    }
-    if (code === 'NASB') {
-      return Boolean(
-        (preferences.apiKeys.apiBibleKey.trim() || apiStatus?.apiBibleConfigured) &&
-          (preferences.apiKeys.apiBibleNasbId.trim() || apiStatus?.nasbIdConfigured)
-      );
-    }
-    if (code === 'BSB') {
-      return Boolean(
-        (preferences.apiKeys.apiBibleKey.trim() || apiStatus?.apiBibleConfigured) &&
-          (preferences.apiKeys.apiBibleBsbId.trim() || apiStatus?.bsbIdConfigured)
-      );
-    }
-    if (code === 'WEB') {
-      return Boolean(
-        (preferences.apiKeys.apiBibleKey.trim() || apiStatus?.apiBibleConfigured) &&
-          (preferences.apiKeys.apiBibleWebId.trim() || apiStatus?.webIdConfigured)
-      );
-    }
-    if (code === 'ASV') {
-      return Boolean(
-        (preferences.apiKeys.apiBibleKey.trim() || apiStatus?.apiBibleConfigured) &&
-          (preferences.apiKeys.apiBibleAsvId.trim() || apiStatus?.asvIdConfigured)
-      );
-    }
-    return false;
   };
 
   return (
@@ -548,35 +473,17 @@ export const Settings: React.FC<SettingsProps> = ({
         </section>
       </div>
 
-      {/* Translations & API Keys */}
+      {/* Bible Translations */}
       <section className="rounded-2xl bg-white dark:bg-[#1e293b] border border-slate-200 dark:border-slate-700/70 p-5 sm:p-6 space-y-5 shadow-sm">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="flex items-start gap-2.5">
-            <KeyRound className="w-5 h-5 text-amber-500 mt-0.5" />
+            <BookOpen className="w-5 h-5 text-emerald-500 mt-0.5" />
             <div>
               <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                Translations &amp; API Configuration
+                Bible Translations
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                <strong>KJV, BSB, WEB, ASV, and NET</strong> work immediately with zero API keys. For <strong>ESV, NKJV, CSB, and NASB</strong>, add your own key from{' '}
-                <a
-                  href="https://api.esv.org/"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="text-emerald-600 dark:text-emerald-400 hover:underline"
-                >
-                  api.esv.org
-                </a>{' '}
-                or{' '}
-                <a
-                  href="https://scripture.api.bible/"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="text-emerald-600 dark:text-emerald-400 hover:underline"
-                >
-                  scripture.api.bible
-                </a>
-                .
+                {availableTranslations.length} translations ready to read, compare, search, and cache offline — no setup required.
               </p>
             </div>
           </div>
@@ -592,8 +499,7 @@ export const Settings: React.FC<SettingsProps> = ({
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-          {TRANSLATIONS.map((tr) => {
-            const ready = isTranslationConfigured(tr.code);
+          {availableTranslations.map((tr) => {
             const isDefault = preferences.translation === tr.code;
             return (
               <div
@@ -604,14 +510,8 @@ export const Settings: React.FC<SettingsProps> = ({
                   <span className="text-sm font-bold text-slate-900 dark:text-slate-100">
                     {tr.code}
                   </span>
-                  <span
-                    className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
-                      ready
-                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                        : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
-                    }`}
-                  >
-                    {ready ? 'Ready' : 'Key needed'}
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                    Ready
                   </span>
                 </div>
                 <div className="text-xs text-slate-500 dark:text-slate-400">{tr.name}</div>
@@ -629,36 +529,6 @@ export const Settings: React.FC<SettingsProps> = ({
               </div>
             );
           })}
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-200/70 dark:border-slate-700/60">
-          <div>
-            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-              ESV API Key <span className="text-slate-400 font-normal">(api.esv.org)</span>
-            </label>
-            <input
-              type="password"
-              value={preferences.apiKeys.esvApiKey}
-              onChange={(e) => onUpdateApiKeys({ esvApiKey: e.target.value })}
-              placeholder={apiStatus?.esvConfigured ? 'Configured via server .env' : 'Optional local key'}
-              className="w-full px-3 py-2 rounded-xl text-xs bg-slate-50 dark:bg-[#0f172a] border border-slate-300 dark:border-slate-600 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-              API.Bible Key <span className="text-slate-400 font-normal">(rest.api.bible)</span>
-            </label>
-            <input
-              type="password"
-              value={preferences.apiKeys.apiBibleKey}
-              onChange={(e) => onUpdateApiKeys({ apiBibleKey: e.target.value })}
-              placeholder={
-                apiStatus?.apiBibleConfigured ? 'Configured via server .env' : 'Optional local key'
-              }
-              className="w-full px-3 py-2 rounded-xl text-xs bg-slate-50 dark:bg-[#0f172a] border border-slate-300 dark:border-slate-600 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
-            />
-          </div>
         </div>
       </section>
 

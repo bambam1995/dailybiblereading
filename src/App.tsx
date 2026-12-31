@@ -24,8 +24,8 @@ import {
   setActiveProfileId,
   updateProfile,
 } from './services/storage';
+import { fetchServerApiStatus, getAvailableTranslations } from './services/bibleApi';
 import type {
-  ApiKeyConfig,
   AppPreferences,
   AppState,
   AppView,
@@ -34,6 +34,7 @@ import type {
   PrayerItem,
   ProfileColor,
   ProfileSummary,
+  ServerApiStatus,
 } from './types/bible';
 import {
   calculateCompletionStats,
@@ -53,6 +54,7 @@ export function App() {
   const [profiles, setProfiles] = useState<ProfileSummary[]>(DEFAULT_PROFILES);
   const [activeProfileId, setActiveProfileIdState] = useState<string>(() => getActiveProfileId());
   const [state, setState] = useState<AppState>(() => loadLocalState(getActiveProfileId()));
+  const [serverStatus, setServerStatus] = useState<ServerApiStatus | null>(null);
   const [activeView, setActiveView] = useState<AppView>('dashboard');
   const [previousView, setPreviousView] = useState<AppView>('dashboard');
   const [focusVerse, setFocusVerse] = useState<number | null>(null);
@@ -66,6 +68,50 @@ export function App() {
   const notify = useCallback((message: string) => {
     setToast(message);
   }, []);
+
+  // Discover server-configured translations (e.g., Pi 5 .env keys unlock ESV/NKJV/CSB/NASB)
+  useEffect(() => {
+    let active = true;
+    fetchServerApiStatus().then((status) => {
+      if (active) setServerStatus(status);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const availableTranslations = useMemo(
+    () => getAvailableTranslations(serverStatus),
+    [serverStatus]
+  );
+
+  // Avoid mutating saved preferences before serverStatus loads so Pi 5 ESV/NKJV/CSB/NASB picks persist.
+  const effectivePreferences = useMemo<AppPreferences>(() => {
+    if (serverStatus === null) return state.preferences;
+    const allowed = new Set(availableTranslations.map((t) => t.code));
+    const nextTranslation = allowed.has(state.preferences.translation)
+      ? state.preferences.translation
+      : 'BSB';
+    let nextCompare = allowed.has(state.preferences.compareTranslation)
+      ? state.preferences.compareTranslation
+      : nextTranslation === 'KJV'
+        ? 'NET'
+        : 'KJV';
+    if (!allowed.has(nextCompare)) {
+      nextCompare = availableTranslations[0]?.code ?? 'BSB';
+    }
+    if (
+      nextTranslation === state.preferences.translation &&
+      nextCompare === state.preferences.compareTranslation
+    ) {
+      return state.preferences;
+    }
+    return {
+      ...state.preferences,
+      translation: nextTranslation,
+      compareTranslation: nextCompare,
+    };
+  }, [serverStatus, availableTranslations, state.preferences]);
 
   // Wire up desktop auto-updater IPC or quiet Android update check
   useEffect(() => {
@@ -264,19 +310,6 @@ export function App() {
       commitState((prev) => ({
         ...prev,
         preferences: { ...prev.preferences, ...partial },
-      }));
-    },
-    [commitState]
-  );
-
-  const updateApiKeys = useCallback(
-    (partial: Partial<ApiKeyConfig>) => {
-      commitState((prev) => ({
-        ...prev,
-        preferences: {
-          ...prev.preferences,
-          apiKeys: { ...prev.preferences.apiKeys, ...partial },
-        },
       }));
     },
     [commitState]
@@ -654,7 +687,7 @@ export function App() {
 
         {activeView === 'dashboard' && (
           <Dashboard
-            preferences={state.preferences}
+            preferences={effectivePreferences}
             yearlyStats={yearlyStats}
             completion={completion}
             streak={streak}
@@ -695,7 +728,8 @@ export function App() {
             bookId={state.lastOpened.bookId}
             chapter={state.lastOpened.chapter}
             focusVerse={focusVerse}
-            preferences={state.preferences}
+            preferences={effectivePreferences}
+            availableTranslations={availableTranslations}
             chapterProgress={state.chapters[readerChapterKey] ?? { completed: false }}
             annotations={state.annotations}
             onNavigateChapter={(b, c, v) => {
@@ -719,7 +753,8 @@ export function App() {
 
         {activeView === 'study' && (
           <StudyHub
-            preferences={state.preferences}
+            preferences={effectivePreferences}
+            availableTranslations={availableTranslations}
             chapters={state.chapters}
             annotations={state.annotations}
             prayers={state.prayers}
@@ -735,9 +770,10 @@ export function App() {
 
         {activeView === 'settings' && (
           <Settings
-            state={state}
+            state={{ ...state, preferences: effectivePreferences }}
             profiles={profiles}
             activeProfileId={activeProfileId}
+            availableTranslations={availableTranslations}
             updateState={updateState}
             onCheckUpdates={handleCheckUpdates}
             onDownloadUpdate={handleDownloadUpdate}
@@ -747,7 +783,6 @@ export function App() {
             onRenameProfile={handleRenameProfile}
             onDeleteProfile={handleDeleteProfile}
             onUpdatePreferences={updatePreferences}
-            onUpdateApiKeys={updateApiKeys}
             onReplaceState={handleReplaceState}
             onResetAll={handleResetAll}
             onNotify={notify}

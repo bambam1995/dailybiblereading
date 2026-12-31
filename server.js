@@ -96,6 +96,8 @@ const BOOK_NAMES = {
   REV: 'Revelation',
 };
 
+const BOOK_ORDER = Object.keys(BOOK_NAMES);
+
 const NAME_TO_BOOK_ID = {};
 for (const [id, name] of Object.entries(BOOK_NAMES)) {
   NAME_TO_BOOK_ID[name.toLowerCase()] = id;
@@ -638,12 +640,9 @@ app.get('/api/bible/search/:translation', async (req, res) => {
 
   let effectiveTr = requestedTr;
   let noteMessage = undefined;
-  if (effectiveTr === 'NET') {
-    effectiveTr = process.env.ESV_API_KEY ? 'ESV' : 'KJV';
-    noteMessage = `NET doesn't expose a keyword search API — showing matches from ${effectiveTr}.`;
-  }
 
   try {
+    // 1. Official ESV search when ESV_API_KEY is configured
     if (effectiveTr === 'ESV') {
       const esvKey = String(req.headers['x-esv-api-key'] || process.env.ESV_API_KEY || '').trim();
       if (!esvKey) {
@@ -680,50 +679,91 @@ app.get('/api/bible/search/:translation', async (req, res) => {
       });
     }
 
+    // 2. Official API.Bible search when API_BIBLE_KEY + Bible ID are configured
     const envIds = getApiBibleEnvIds();
     const apiBibleKey = String(
       req.headers['x-api-bible-key'] || process.env.API_BIBLE_KEY || ''
     ).trim();
     const bibleId = String(req.headers['x-api-bible-id'] || envIds[effectiveTr] || '').trim();
-    if (!apiBibleKey || !bibleId) {
-      return res.status(400).json({ error: `${effectiveTr} search requires API.Bible configuration.` });
+    if (apiBibleKey && bibleId && effectiveTr !== 'NET') {
+      const url =
+        `https://rest.api.bible/v1/bibles/${encodeURIComponent(bibleId)}/search` +
+        `?query=${encodeURIComponent(query)}&limit=${limit}&sort=relevance`;
+      const r = await fetch(url, {
+        headers: { 'api-key': apiBibleKey, Accept: 'application/json' },
+      });
+      if (r.ok) {
+        const data = await r.json();
+        const verses = Array.isArray(data?.data?.verses) ? data.data.verses : [];
+        const hits = verses
+          .map((v) => {
+            const parts = String(v.id || '').split('.');
+            const bookId = String(v.bookId || parts[0] || '').toUpperCase();
+            const bookName = BOOK_NAMES[bookId];
+            const chapter = Number(parts[1] || String(v.chapterId || '').split('.')[1] || 1);
+            const verse = Number(parts[2] || 0) || undefined;
+            if (!bookName || !Number.isInteger(chapter)) return null;
+            return {
+              bookId,
+              bookName,
+              chapter,
+              verse,
+              reference: v.reference || `${bookName} ${chapter}${verse ? `:${verse}` : ''}`,
+              text: decodeHtmlEntities(v.text || ''),
+              translation: effectiveTr,
+            };
+          })
+          .filter(Boolean);
+
+        return res.json({
+          hits,
+          total: Number(data?.data?.total ?? hits.length),
+          searchedTranslation: effectiveTr,
+          message: noteMessage,
+        });
+      }
     }
 
-    const url =
-      `https://rest.api.bible/v1/bibles/${encodeURIComponent(bibleId)}/search` +
-      `?query=${encodeURIComponent(query)}&limit=${limit}&sort=relevance`;
-    const r = await fetch(url, {
-      headers: { 'api-key': apiBibleKey, Accept: 'application/json' },
-    });
-    if (!r.ok) {
-      return res.status(502).json({ error: `API.Bible search returned HTTP ${r.status}` });
+    // 3. Zero-key full-Bible keyword search via Bolls.life (BSB, KJV, WEB)
+    const BOLLS_SEARCH_TR = { BSB: 'BSB', KJV: 'KJV', WEB: 'WEB' };
+    const bollsTr = BOLLS_SEARCH_TR[effectiveTr] || 'BSB';
+    if (!BOLLS_SEARCH_TR[effectiveTr]) {
+      noteMessage = `Showing matches from ${bollsTr} for keyword search.`;
     }
-    const data = await r.json();
-    const verses = Array.isArray(data?.data?.verses) ? data.data.verses : [];
-    const hits = verses
-      .map((v) => {
-        const parts = String(v.id || '').split('.');
-        const bookId = String(v.bookId || parts[0] || '').toUpperCase();
-        const bookName = BOOK_NAMES[bookId];
-        const chapter = Number(parts[1] || String(v.chapterId || '').split('.')[1] || 1);
-        const verse = Number(parts[2] || 0) || undefined;
-        if (!bookName || !Number.isInteger(chapter)) return null;
+    const bollsUrl = `https://bolls.life/v2/find/${bollsTr}?search=${encodeURIComponent(query)}&limit=${limit}`;
+    const br = await fetch(bollsUrl, { headers: { 'User-Agent': 'DailyBibleReading/1.0' } });
+    if (!br.ok) {
+      return res.status(502).json({ error: `Scripture search returned HTTP ${br.status}` });
+    }
+    const bdata = await br.json();
+    const rawResults = Array.isArray(bdata?.results) ? bdata.results : [];
+    const hits = rawResults
+      .map((item) => {
+        const bookIdx = Number(item.book) - 1;
+        const bookId = BOOK_ORDER[bookIdx];
+        const bookName = bookId ? BOOK_NAMES[bookId] : null;
+        const chapter = Number(item.chapter);
+        const verse = Number(item.verse) || undefined;
+        if (!bookId || !bookName || !Number.isInteger(chapter)) return null;
+        const cleanText = decodeHtmlEntities(
+          String(item.text || '').replace(/<S>\d+<\/S>/gi, '')
+        );
         return {
           bookId,
           bookName,
           chapter,
           verse,
-          reference: v.reference || `${bookName} ${chapter}${verse ? `:${verse}` : ''}`,
-          text: decodeHtmlEntities(v.text || ''),
-          translation: effectiveTr,
+          reference: `${bookName} ${chapter}${verse ? `:${verse}` : ''}`,
+          text: cleanText,
+          translation: bollsTr,
         };
       })
       .filter(Boolean);
 
     return res.json({
       hits,
-      total: Number(data?.data?.total ?? hits.length),
-      searchedTranslation: effectiveTr,
+      total: Number(bdata?.total ?? hits.length),
+      searchedTranslation: bollsTr,
       message: noteMessage,
     });
   } catch (err) {

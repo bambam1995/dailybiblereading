@@ -457,7 +457,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   {lastBook?.name ?? 'Genesis'} {lastOpened.chapter}
                 </div>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Pick up right where you left off. Listen with ESV Studio Audio or save reflections as you read.
+                  Pick up right where you left off. Listen with Read-Aloud audio or save reflections as you read.
                 </p>
               </div>
               <button

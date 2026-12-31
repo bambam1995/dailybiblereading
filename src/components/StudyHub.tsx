@@ -13,7 +13,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { getBookById, parseChapterKey } from '../data/bibleBooks';
-import { TRANSLATIONS, searchScripture } from '../services/bibleApi';
+import { searchScripture } from '../services/bibleApi';
 import type {
   AppPreferences,
   ChapterProgress,
@@ -21,6 +21,7 @@ import type {
   PrayerItem,
   SearchHit,
   TranslationCode,
+  TranslationMeta,
   VerseAnnotation,
 } from '../types/bible';
 
@@ -28,6 +29,7 @@ type StudyTab = 'search' | 'highlights' | 'notes' | 'prayers';
 
 interface StudyHubProps {
   preferences: AppPreferences;
+  availableTranslations: TranslationMeta[];
   chapters: Record<string, ChapterProgress>;
   annotations: Record<string, VerseAnnotation>;
   prayers: PrayerItem[];
@@ -49,6 +51,7 @@ const HIGHLIGHT_PILL_STYLES: Record<HighlightColor, string> = {
 
 export const StudyHub: React.FC<StudyHubProps> = ({
   preferences,
+  availableTranslations,
   chapters,
   annotations,
   prayers,
@@ -64,9 +67,12 @@ export const StudyHub: React.FC<StudyHubProps> = ({
 
   // Search state
   const [searchQuery, setSearchQuery] = useState('');
-  const [searchTranslation, setSearchTranslation] = useState<TranslationCode>(
-    preferences.translation === 'NET' ? 'ESV' : preferences.translation
-  );
+  const [searchTranslation, setSearchTranslation] = useState<TranslationCode>(() => {
+    if (availableTranslations.some((t) => t.code === preferences.translation)) {
+      return preferences.translation === 'NET' ? 'BSB' : preferences.translation;
+    }
+    return availableTranslations[0]?.code ?? 'BSB';
+  });
   const [searching, setSearching] = useState(false);
   const [searchResults, setSearchResults] = useState<SearchHit[] | null>(null);
   const [searchTotal, setSearchTotal] = useState(0);
@@ -247,7 +253,7 @@ export const StudyHub: React.FC<StudyHubProps> = ({
                 onChange={(e) => setSearchTranslation(e.target.value as TranslationCode)}
                 className="px-3.5 py-3 rounded-2xl text-sm font-semibold bg-white dark:bg-[#1e293b] border border-slate-200 dark:border-slate-700/80 text-slate-800 dark:text-slate-100"
               >
-                {TRANSLATIONS.map((tr) => (
+                {availableTranslations.map((tr) => (
                   <option key={tr.code} value={tr.code}>
                     {tr.code}
                   </option>
@@ -316,7 +322,7 @@ export const StudyHub: React.FC<StudyHubProps> = ({
                 Search the entire Bible in seconds
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
-                Powered by your live ESV, NKJV, CSB, NASB, BSB, WEB, ASV, and KJV keys. Tap any result to jump straight to that verse.
+                Search across all 66 books in seconds. Tap any result to jump straight to that verse in the Reader.
               </p>
             </div>
           )}

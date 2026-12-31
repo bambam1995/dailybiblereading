@@ -1,4 +1,4 @@
-import { getBookById, chapterKey } from '../data/bibleBooks';
+import { BIBLE_BOOKS, getBookById, chapterKey } from '../data/bibleBooks';
 import { SAMPLE_KJV_PASSAGES } from '../data/samplePassages';
 import { apiUrl } from './storage';
 import type {
@@ -88,6 +88,31 @@ export const TRANSLATIONS: TranslationMeta[] = [
     setupHint: 'Works immediately with no API key.',
   },
 ];
+
+/**
+ * Returns the translations ready to use in this environment:
+ * Always includes the 5 zero-key translations (KJV, BSB, WEB, ASV, NET),
+ * plus any server-configured licensed translations (e.g., self-hosted servers).
+ */
+export function getAvailableTranslations(
+  serverStatus?: ServerApiStatus | null
+): TranslationMeta[] {
+  return TRANSLATIONS.filter((tr) => {
+    if (!tr.requiresKey) return true;
+    if (!serverStatus?.available) return false;
+    if (tr.code === 'ESV') return serverStatus.esvConfigured;
+    if (tr.code === 'NKJV') {
+      return serverStatus.apiBibleConfigured && serverStatus.nkjvIdConfigured;
+    }
+    if (tr.code === 'CSB') {
+      return serverStatus.apiBibleConfigured && serverStatus.csbIdConfigured;
+    }
+    if (tr.code === 'NASB') {
+      return serverStatus.apiBibleConfigured && serverStatus.nasbIdConfigured;
+    }
+    return false;
+  });
+}
 
 interface CachedChapterMap {
   [cacheKey: string]: ChapterContent;
@@ -657,5 +682,51 @@ export async function searchScripture(
     }
   }
 
-  throw new Error('Configure an ESV or API.Bible key in Settings (or connect to a sync server) to search Scripture.');
+  // Zero-key full-Bible keyword search fallback via Bolls.life (CORS: *)
+  const bollsMap: Partial<Record<TranslationCode, TranslationCode>> = {
+    BSB: 'BSB',
+    KJV: 'KJV',
+    WEB: 'WEB',
+  };
+  const bollsTr = bollsMap[translation] || 'BSB';
+  const noteMessage = bollsMap[translation]
+    ? undefined
+    : `Showing matches from ${bollsTr} for keyword search.`;
+  const bollsRes = await fetch(
+    `https://bolls.life/v2/find/${bollsTr}?search=${encodeURIComponent(trimmed)}&limit=${limit}`
+  );
+  if (bollsRes.ok) {
+    const bdata = await bollsRes.json();
+    const rawResults = Array.isArray(bdata?.results) ? bdata.results : [];
+    const hits: SearchHit[] = rawResults
+      .map((item: { book?: number; chapter?: number; verse?: number; text?: string }) => {
+        const book = BIBLE_BOOKS[Number(item.book) - 1];
+        const chapter = Number(item.chapter);
+        const verse = Number(item.verse) || undefined;
+        if (!book || !Number.isInteger(chapter)) return null;
+        const cleanText = String(item.text || '')
+          .replace(/<S>\d+<\/S>/gi, '')
+          .replace(/<[^>]*>/g, '')
+          .replace(/\s+/g, ' ')
+          .trim();
+        return {
+          bookId: book.id,
+          bookName: book.name,
+          chapter,
+          verse,
+          reference: `${book.name} ${chapter}${verse ? `:${verse}` : ''}`,
+          text: cleanText,
+          translation: bollsTr,
+        };
+      })
+      .filter((x: SearchHit | null): x is SearchHit => x !== null);
+    return {
+      hits,
+      total: Number(bdata?.total ?? hits.length),
+      searchedTranslation: bollsTr,
+      message: noteMessage,
+    };
+  }
+
+  throw new Error('Unable to search Scripture right now. Check your internet connection and try again.');
 }

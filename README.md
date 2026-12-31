@@ -31,23 +31,24 @@ Download the installer for your device from the **[Releases](https://github.com/
   7. **Custom / Free Reading**
 - **All 66 Books Tracker**: Instant search & reference jump (`"John 3"`, `"Ps 23"`, `"1 John"`), filter tabs, tappable chapter grid drawer, per-chapter date read & note, and confirmed **Mark Entire Book Read** / **Reset Book** actions.
 - **Distraction-Free Reader**:
-  - **9 Translations**: `KJV`, `NKJV`, `ESV`, `CSB`, `NASB`, `BSB`, `WEB`, `ASV`, and `NET`.
-  - **Compare Mode**: Side-by-side Split View or Verse-by-Verse comparison.
-  - **Listen / Audio Mode**: Real **ESV Studio Audio** (with your own free ESV key) + Read-Aloud (TTS) with live verse highlighting, speed control (`0.75x–1.75x`), and Auto-Advance for every other translation.
+  - **5 Built-In Zero-Setup Translations**: `KJV`, `BSB` (Berean Standard Bible, 2023), `WEB` (World English Bible), `ASV` (American Standard Version), and `NET` (New English Translation) — ready to read immediately with no API keys or accounts.
+  - **Compare Mode**: Side-by-side Split View or Verse-by-Verse comparison between any two translations.
+  - **Listen / Audio Mode**: Read-Aloud (TTS) with live verse highlighting, speed control (`0.75x–1.75x`), and Auto-Advance.
   - **Study Tools**: Verse highlights, bookmarks, copy verse, **cross-references**, **Shareable Verse Card** PNG generator (with 3 calm themes), and personal reflections.
-- **Study Hub**: Full-Bible keyword search, filterable Highlights & Bookmarks, Reflections journal, and a **Prayer Journal** (active & answered tracking).
+- **Study Hub**: Zero-key full-Bible keyword search, filterable Highlights & Bookmarks, Reflections journal, and a **Prayer Journal** (active & answered tracking).
 - **Family / Household Profiles**: Keep independent reading plans, progress, notes, highlights, and prayers for multiple readers on one app or self-hosted server.
 - **Backup & Restore**: Export and import progress anytime as **JSON** or **CSV**.
 
 ---
 
-## Optional Translation API Keys (BYO Keys)
+## Translations & Offline Reading
 
-No API keys are bundled in this public repository — every user keeps their own data and keys strictly private.
+No API keys or sign-ups are required — all 5 public/open translations work **out of the box**:
 
-- **KJV, BSB (2023), WEB, ASV, & NET**: Work **out of the box** with zero API keys (BSB, WEB, and ASV via `bible.helloao.org`; KJV via `bible-api.com` + bundled offline samples; NET via `labs.bible.org`).
-- **ESV (+ Studio Audio & Search)**: Get a free personal key at https://api.esv.org/ and add `ESV_API_KEY` to `.env` or paste it in **Settings → Translations & API Configuration** (or use the 1-tap **Read on BibleGateway** button in the Reader).
-- **NKJV, CSB, NASB (+ Search)**: Get a key at https://scripture.api.bible/ and add `API_BIBLE_KEY` (and optional Bible ID overrides) to `.env` or paste it in **Settings → Translations & API Configuration** (or use the 1-tap **Read on BibleGateway** button in the Reader).
+- **BSB (Berean Standard Bible, 2023)**, **WEB (World English Bible)**, and **ASV (American Standard Version)** via `bible.helloao.org`.
+- **KJV (King James Version)** via `bible.helloao.org` / `bible-api.com` plus bundled offline sample passages.
+- **NET (New English Translation)** via `labs.bible.org`.
+- **Full-Bible Keyword Search** via `bolls.life` (no API key required).
 
 Opened chapters are cached locally (`localStorage`, up to 120 chapters) so they load instantly and remain readable offline.
 
@@ -83,7 +84,7 @@ npm run cap:sync   # Sync web build to Android Capacitor project
 ```
 
 ### Optional `.env` Configuration (Self-Hosting)
-Copy `.env.example` to `.env` and fill in any optional keys:
+Copy `.env.example` to `.env` if you want to customize the server port or unlock additional licensed translations on your own private self-hosted Node.js server (never commit `.env`):
 
 ```env
 PORT=4500

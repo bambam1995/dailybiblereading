@@ -28,7 +28,7 @@ import {
   verseKey,
 } from '../data/bibleBooks';
 import { getCrossReferences } from '../data/crossReferences';
-import { TRANSLATIONS, fetchChapter } from '../services/bibleApi';
+import { fetchChapter } from '../services/bibleApi';
 import type {
   AppPreferences,
   ChapterContent,
@@ -36,6 +36,7 @@ import type {
   FontSize,
   HighlightColor,
   TranslationCode,
+  TranslationMeta,
   VerseAnnotation,
 } from '../types/bible';
 import { AudioPlayerBar } from './AudioPlayerBar';
@@ -46,6 +47,7 @@ interface ReaderProps {
   chapter: number;
   focusVerse?: number | null;
   preferences: AppPreferences;
+  availableTranslations: TranslationMeta[];
   chapterProgress: ChapterProgress;
   annotations: Record<string, VerseAnnotation>;
   onNavigateChapter: (bookId: string, chapter: number, verse?: number | null) => void;
@@ -99,6 +101,7 @@ export const Reader: React.FC<ReaderProps> = ({
   chapter,
   focusVerse,
   preferences,
+  availableTranslations,
   chapterProgress,
   annotations,
   onNavigateChapter,
@@ -254,10 +257,10 @@ export const Reader: React.FC<ReaderProps> = ({
             <KeyRound className="w-5 h-5" />
           </div>
           <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-            {content.translation} API Key Needed
+            {content.translation} Not Configured
           </h3>
           <p className="text-sm text-slate-600 dark:text-slate-400 max-w-md mx-auto leading-relaxed">
-            {content.message}
+            {content.translation} requires server-side API credentials. You can read it on BibleGateway or switch to one of the built-in translations below.
           </p>
           <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
             <a
@@ -275,7 +278,7 @@ export const Reader: React.FC<ReaderProps> = ({
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm font-medium bg-slate-900 dark:bg-slate-700 text-white hover:bg-slate-800 dark:hover:bg-slate-600 transition-colors"
             >
               <SettingsIcon className="w-4 h-4" />
-              Add API Key
+              Settings
             </button>
           </div>
           <div className="flex flex-wrap items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400 pt-1">
@@ -590,7 +593,7 @@ export const Reader: React.FC<ReaderProps> = ({
                 type="button"
                 onClick={() => setShowAudio((s) => !s)}
                 aria-label="Listen to chapter"
-                title="Listen (ESV Studio Audio / Read-Aloud)"
+                title="Listen to chapter"
                 className={`p-2 rounded-xl border transition-colors ${
                   showAudio
                     ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
@@ -693,7 +696,7 @@ export const Reader: React.FC<ReaderProps> = ({
           {/* Row 2: One-Click Translation Switcher + Compare Mode Toggle */}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="inline-flex items-center p-0.5 rounded-xl bg-slate-100 dark:bg-[#1e293b] border border-slate-200/80 dark:border-slate-700/80 overflow-x-auto no-scrollbar max-w-full">
-              {TRANSLATIONS.map((tr) => {
+              {availableTranslations.map((tr) => {
                 const active = preferences.translation === tr.code;
                 return (
                   <button
@@ -740,7 +743,7 @@ export const Reader: React.FC<ReaderProps> = ({
                     }
                     className="px-2 py-1 rounded-lg text-xs font-semibold bg-slate-100 dark:bg-[#1e293b] border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200"
                   >
-                    {TRANSLATIONS.map((tr) => (
+                    {availableTranslations.map((tr) => (
                       <option key={tr.code} value={tr.code}>
                         vs {tr.code}
                       </option>
@@ -779,6 +782,7 @@ export const Reader: React.FC<ReaderProps> = ({
             }}
             onActiveVerseChange={setActiveSpokenVerse}
             onSwitchToEsv={() => onUpdatePreferences({ translation: 'ESV' })}
+            canUseEsvAudio={availableTranslations.some((t) => t.code === 'ESV')}
             onClose={() => setShowAudio(false)}
           />
         )}
@@ -821,7 +825,7 @@ export const Reader: React.FC<ReaderProps> = ({
                   {preferences.translation}
                 </span>
                 <span className="text-[11px] text-slate-400">
-                  {TRANSLATIONS.find((t) => t.code === preferences.translation)?.name}
+                  {availableTranslations.find((t) => t.code === preferences.translation)?.name}
                 </span>
               </div>
               {primaryContent ? (
@@ -839,7 +843,7 @@ export const Reader: React.FC<ReaderProps> = ({
                   {preferences.compareTranslation}
                 </span>
                 <span className="text-[11px] text-slate-400">
-                  {TRANSLATIONS.find((t) => t.code === preferences.compareTranslation)?.name}
+                  {availableTranslations.find((t) => t.code === preferences.compareTranslation)?.name}
                 </span>
               </div>
               {secondaryContent ? (

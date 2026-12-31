@@ -22,6 +22,7 @@ interface AudioPlayerBarProps {
   onChapterEnded: () => void;
   onActiveVerseChange: (verse: number | null) => void;
   onSwitchToEsv: () => void;
+  canUseEsvAudio?: boolean;
   onClose: () => void;
 }
 
@@ -44,6 +45,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
   onChapterEnded,
   onActiveVerseChange,
   onSwitchToEsv,
+  canUseEsvAudio = false,
   onClose,
 }) => {
   const isEsvStudio = translation === 'ESV';
@@ -313,13 +315,15 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
                   }}
                 />
               </div>
-              <button
-                type="button"
-                onClick={onSwitchToEsv}
-                className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 hover:underline shrink-0"
-              >
-                Use ESV Studio Audio
-              </button>
+              {canUseEsvAudio && (
+                <button
+                  type="button"
+                  onClick={onSwitchToEsv}
+                  className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 hover:underline shrink-0"
+                >
+                  Use ESV Studio Audio
+                </button>
+              )}
             </div>
           )}
         </div>
