@@ -44,8 +44,10 @@ import {
 } from './utils/dateStats';
 import { calculatePace, getReadingForDay } from './utils/readingPlans';
 import {
+  PLAY_STORE_URL,
   checkWebOrAndroidUpdate,
   createInitialUpdateState,
+  isAndroidNativeApp,
   isDesktopApp,
 } from './services/updater';
 import type { DesktopUpdateState } from './vite-env';
@@ -117,13 +119,13 @@ export function App() {
     };
   }, [serverStatus, availableTranslations, state.preferences]);
 
-  // Wire up desktop auto-updater IPC or quiet Android update check
+  // Wire up desktop auto-updater IPC or quiet web/sideload update check (Play Store handles native Android)
   useEffect(() => {
     if (isDesktopApp() && window.desktopUpdater) {
       window.desktopUpdater.getState().then(setUpdateState).catch(() => {});
       return window.desktopUpdater.onStatus(setUpdateState);
     }
-    if (/android/i.test(navigator.userAgent)) {
+    if (!isAndroidNativeApp() && /android/i.test(navigator.userAgent)) {
       const t = window.setTimeout(() => {
         checkWebOrAndroidUpdate().then((res) => {
           if (res.status === 'available') setUpdateState(res);
@@ -135,6 +137,11 @@ export function App() {
   }, []);
 
   const handleCheckUpdates = useCallback(async () => {
+    if (isAndroidNativeApp()) {
+      window.open(PLAY_STORE_URL, '_blank', 'noreferrer');
+      notify('Opening Google Play Store…');
+      return;
+    }
     if (isDesktopApp() && window.desktopUpdater) {
       setUpdateState((prev) => ({ ...prev, status: 'checking', error: null }));
       await window.desktopUpdater.checkForUpdates();
@@ -147,6 +154,10 @@ export function App() {
   }, [notify]);
 
   const handleDownloadUpdate = useCallback(async () => {
+    if (isAndroidNativeApp()) {
+      window.open(PLAY_STORE_URL, '_blank', 'noreferrer');
+      return;
+    }
     if (isDesktopApp() && window.desktopUpdater) {
       await window.desktopUpdater.downloadUpdate();
     } else if (updateState.downloadUrl) {
