@@ -1,4 +1,4 @@
-name: Build Android (APK & Play Store AAB)
+name: Build Android APK (GitHub Release)
 
 on:
   workflow_dispatch:
@@ -11,10 +11,8 @@ permissions:
 
 jobs:
   build-android:
-    name: Build Android (.apk & .aab)
+    name: Build Android APK (.apk)
     runs-on: ubuntu-latest
-    env:
-      HAS_PLAY_KEY: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON != '' }}
 
     steps:
       - name: Checkout repository
@@ -38,7 +36,7 @@ jobs:
           npm run build
           npx cap sync android
 
-      - name: Build Android APK & Play Store AAB
+      - name: Build Android APK
         working-directory: android
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -54,44 +52,13 @@ jobs:
             export ANDROID_KEY_ALIAS="$(printf '%s' "$ANDROID_KEY_ALIAS" | tr -d '\r\n')"
             export ANDROID_KEY_PASS="$(printf '%s' "$ANDROID_KEY_PASS" | tr -d '\r\n')"
             export ANDROID_KEYSTORE_PATH=/tmp/selah-release.keystore
-            ./gradlew assembleRelease bundleRelease
+            ./gradlew assembleRelease
             cp app/build/outputs/apk/release/app-release.apk ../Daily-Bible-Reading-Android.apk
-            cp app/build/outputs/bundle/release/app-release.aab ../Selah-Daily-Bible-Tracker-PlayStore.aab
           else
-            echo "::warning::ANDROID_KEYSTORE_BASE64 secret not set; building debug APK only (signed .aab requires keystore secrets)."
+            echo "::warning::ANDROID_KEYSTORE_BASE64 secret not set; building debug APK only."
             ./gradlew assembleDebug
             cp app/build/outputs/apk/debug/app-debug.apk ../Daily-Bible-Reading-Android.apk
           fi
-
-      - name: Upload Play Store AAB Artifact
-        if: hashFiles('Selah-Daily-Bible-Tracker-PlayStore.aab') != ''
-        uses: actions/upload-artifact@v4
-        with:
-          name: Selah-PlayStore-AAB
-          path: Selah-Daily-Bible-Tracker-PlayStore.aab
-          retention-days: 30
-
-      - name: Publish AAB to Google Play (Internal Testing)
-        id: play_publish
-        if: env.HAS_PLAY_KEY == 'true' && hashFiles('Selah-Daily-Bible-Tracker-PlayStore.aab') != ''
-        continue-on-error: true
-        uses: r0adkll/upload-google-play@v1
-        with:
-          serviceAccountJsonPlainText: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
-          packageName: com.selahbible.tracker
-          releaseFiles: Selah-Daily-Bible-Tracker-PlayStore.aab
-          track: internal
-          status: completed
-
-      - name: Upload AAB to Google Play as Draft (fallback for new draft apps)
-        if: env.HAS_PLAY_KEY == 'true' && steps.play_publish.outcome == 'failure' && hashFiles('Selah-Daily-Bible-Tracker-PlayStore.aab') != ''
-        uses: r0adkll/upload-google-play@v1
-        with:
-          serviceAccountJsonPlainText: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
-          packageName: com.selahbible.tracker
-          releaseFiles: Selah-Daily-Bible-Tracker-PlayStore.aab
-          track: internal
-          status: draft
 
       - name: Upload Android APK Artifact
         uses: actions/upload-artifact@v4

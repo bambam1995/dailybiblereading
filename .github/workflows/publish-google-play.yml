@@ -1,0 +1,108 @@
+name: Publish to Google Play
+
+on:
+  workflow_dispatch:
+    inputs:
+      track:
+        description: 'Google Play track to publish to'
+        required: true
+        default: 'internal'
+        type: choice
+        options:
+          - internal
+          - alpha
+          - beta
+          - production
+  push:
+    tags:
+      - 'play-v*'
+
+permissions:
+  contents: read
+
+jobs:
+  publish-play:
+    name: Build & Publish AAB to Google Play
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install dependencies, build web bundle, and sync Capacitor
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+          npx cap sync android
+
+      - name: Verify Google Play secrets are configured
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "::error::Missing ANDROID_KEYSTORE_BASE64 secret."
+            exit 1
+          fi
+          if [ -z "$GOOGLE_PLAY_SERVICE_ACCOUNT_JSON" ]; then
+            echo "::error::Missing GOOGLE_PLAY_SERVICE_ACCOUNT_JSON secret."
+            exit 1
+          fi
+
+      - name: Build Signed Play Store AAB
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
+        run: |
+          chmod +x gradlew
+          trap 'rm -f /tmp/selah-release.keystore' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > /tmp/selah-release.keystore
+          export ANDROID_KEYSTORE_PASS="$(printf '%s' "$ANDROID_KEYSTORE_PASS" | tr -d '\r\n')"
+          export ANDROID_KEY_ALIAS="$(printf '%s' "$ANDROID_KEY_ALIAS" | tr -d '\r\n')"
+          export ANDROID_KEY_PASS="$(printf '%s' "$ANDROID_KEY_PASS" | tr -d '\r\n')"
+          export ANDROID_KEYSTORE_PATH=/tmp/selah-release.keystore
+          ./gradlew bundleRelease
+          cp app/build/outputs/bundle/release/app-release.aab ../Selah-Daily-Bible-Tracker-PlayStore.aab
+
+      - name: Upload Play Store AAB Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Selah-PlayStore-AAB
+          path: Selah-Daily-Bible-Tracker-PlayStore.aab
+          retention-days: 30
+
+      - name: Publish AAB to Google Play
+        id: play_publish
+        continue-on-error: true
+        uses: r0adkll/upload-google-play@v1
+        with:
+          serviceAccountJsonPlainText: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
+          packageName: com.selahbible.tracker
+          releaseFiles: Selah-Daily-Bible-Tracker-PlayStore.aab
+          track: ${{ github.event.inputs.track || 'internal' }}
+          status: completed
+
+      - name: Upload AAB to Google Play as Draft (fallback for new draft apps)
+        if: steps.play_publish.outcome == 'failure'
+        uses: r0adkll/upload-google-play@v1
+        with:
+          serviceAccountJsonPlainText: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
+          packageName: com.selahbible.tracker
+          releaseFiles: Selah-Daily-Bible-Tracker-PlayStore.aab
+          track: ${{ github.event.inputs.track || 'internal' }}
+          status: draft
