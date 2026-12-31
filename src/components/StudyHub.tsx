@@ -1,31 +1,47 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   ArrowRight,
   Bookmark,
   Check,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   FileText,
   Heart,
   Highlighter,
+  Languages,
   Loader2,
   Plus,
   Search,
   Trash2,
+  Volume2,
 } from 'lucide-react';
 import { getBookById, parseChapterKey } from '../data/bibleBooks';
 import { searchScripture } from '../services/bibleApi';
+import { lookupStrongs } from '../services/strongsApi';
 import type {
   AppPreferences,
   ChapterProgress,
   HighlightColor,
   PrayerItem,
   SearchHit,
+  StrongsEntry,
   TranslationCode,
   TranslationMeta,
   VerseAnnotation,
 } from '../types/bible';
 
-type StudyTab = 'search' | 'highlights' | 'notes' | 'prayers';
+type StudyTab = 'search' | 'strongs' | 'highlights' | 'notes' | 'prayers';
+
+const STRONGS_STARTERS: { code: string; label: string }[] = [
+  { code: 'G26', label: 'Agape' },
+  { code: 'H7462', label: 'Shepherd' },
+  { code: 'H7965', label: 'Shalom' },
+  { code: 'G5485', label: 'Grace' },
+  { code: 'H2617', label: 'Chesed' },
+  { code: 'G4102', label: 'Faith' },
+];
 
 interface StudyHubProps {
   preferences: AppPreferences;
@@ -33,6 +49,7 @@ interface StudyHubProps {
   chapters: Record<string, ChapterProgress>;
   annotations: Record<string, VerseAnnotation>;
   prayers: PrayerItem[];
+  initialSearch?: { query: string; nonce: number } | null;
   onOpenPassage: (bookId: string, chapter: number, verse?: number) => void;
   onUpdateChapterNote: (bookId: string, chapter: number, note: string) => void;
   onRemoveAnnotation: (key: string) => void;
@@ -55,6 +72,7 @@ export const StudyHub: React.FC<StudyHubProps> = ({
   chapters,
   annotations,
   prayers,
+  initialSearch,
   onOpenPassage,
   onUpdateChapterNote,
   onRemoveAnnotation,
@@ -69,15 +87,19 @@ export const StudyHub: React.FC<StudyHubProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [searchTranslation, setSearchTranslation] = useState<TranslationCode>(() => {
     if (availableTranslations.some((t) => t.code === preferences.translation)) {
-      return preferences.translation === 'NET' ? 'BSB' : preferences.translation;
+      return preferences.translation;
     }
     return availableTranslations[0]?.code ?? 'BSB';
   });
   const [searching, setSearching] = useState(false);
   const [searchResults, setSearchResults] = useState<SearchHit[] | null>(null);
   const [searchTotal, setSearchTotal] = useState(0);
+  const [searchPage, setSearchPage] = useState(1);
+  const [activeSearchQuery, setActiveSearchQuery] = useState('');
+  const [activeSearchTr, setActiveSearchTr] = useState<TranslationCode>(searchTranslation);
   const [searchMessage, setSearchMessage] = useState<string | null>(null);
   const [searchedTr, setSearchedTr] = useState<TranslationCode>(searchTranslation);
+  const searchTopRef = useRef<HTMLDivElement | null>(null);
 
   // Highlights filter
   const [annFilter, setAnnFilter] = useState<'all' | 'bookmarked' | HighlightColor>('all');
@@ -91,24 +113,104 @@ export const StudyHub: React.FC<StudyHubProps> = ({
   const [prayerTitle, setPrayerTitle] = useState('');
   const [prayerBody, setPrayerBody] = useState('');
 
-  const handleRunSearch = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!searchQuery.trim()) return;
+  // Strong's Lexicon state
+  const [strongsQuery, setStrongsQuery] = useState('');
+  const [strongsLoading, setStrongsLoading] = useState(false);
+  const [strongsResults, setStrongsResults] = useState<StrongsEntry[] | null>(null);
+  const [strongsHistory, setStrongsHistory] = useState<string[]>([]);
+
+  const SEARCH_PAGE_SIZE = 25;
+
+  const executeBibleSearch = async (
+    queryText: string,
+    page: number = 1,
+    translationOverride?: TranslationCode
+  ) => {
+    const clean = queryText.trim();
+    if (!clean) return;
+    const tr = translationOverride ?? searchTranslation;
     setSearching(true);
     setSearchMessage(null);
     try {
-      const res = await searchScripture(searchTranslation, searchQuery, preferences.apiKeys, 25);
+      const res = await searchScripture(tr, clean, preferences.apiKeys, SEARCH_PAGE_SIZE, page);
       setSearchResults(res.hits);
       setSearchTotal(res.total);
+      setSearchPage(res.page || page);
+      setActiveSearchQuery(clean);
+      setActiveSearchTr(tr);
       setSearchedTr(res.searchedTranslation);
       if (res.message) setSearchMessage(res.message);
+      if (page !== searchPage || page > 1) {
+        searchTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
     } catch (err) {
       setSearchResults([]);
       setSearchTotal(0);
+      setSearchPage(1);
       setSearchMessage(err instanceof Error ? err.message : 'Unable to search scripture.');
     } finally {
       setSearching(false);
     }
+  };
+
+  const totalSearchPages = Math.max(1, Math.ceil(searchTotal / SEARCH_PAGE_SIZE));
+  const searchRangeStart =
+    searchResults && searchResults.length > 0 ? (searchPage - 1) * SEARCH_PAGE_SIZE + 1 : 0;
+  const searchRangeEnd =
+    searchResults && searchResults.length > 0
+      ? (searchPage - 1) * SEARCH_PAGE_SIZE + searchResults.length
+      : 0;
+
+  useEffect(() => {
+    if (!initialSearch || !initialSearch.query.trim()) return;
+    setTab('search');
+    setSearchQuery(initialSearch.query);
+    executeBibleSearch(initialSearch.query);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialSearch?.nonce]);
+
+  const handleRunSearch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await executeBibleSearch(searchQuery);
+  };
+
+  const runStrongsLookup = async (rawQuery: string, pushHistory = true) => {
+    const q = rawQuery.trim();
+    if (!q) return;
+    setStrongsQuery(q);
+    if (pushHistory) {
+      setStrongsHistory((prev) => {
+        if (prev[prev.length - 1]?.toUpperCase() === q.toUpperCase()) return prev;
+        return [...prev.slice(-14), q];
+      });
+    }
+    setStrongsLoading(true);
+    try {
+      const entries = await lookupStrongs(q);
+      setStrongsResults(entries);
+    } catch {
+      setStrongsResults([]);
+    } finally {
+      setStrongsLoading(false);
+    }
+  };
+
+  const handleStrongsBack = () => {
+    if (strongsHistory.length <= 1) return;
+    const nextHist = strongsHistory.slice(0, -1);
+    const prevQ = nextHist[nextHist.length - 1];
+    setStrongsHistory(nextHist);
+    if (prevQ) runStrongsLookup(prevQ, false);
+  };
+
+  const handleSearchFromStrongs = (entry: StrongsEntry) => {
+    const candidate = (entry.shortDefinition.split(',')[0] || entry.transliteration || '')
+      .replace(/^[^A-Za-z]+|[^A-Za-z]+$/g, '')
+      .trim();
+    if (!candidate) return;
+    setTab('search');
+    setSearchQuery(candidate);
+    executeBibleSearch(candidate);
   };
 
   const annotationItems = useMemo(() => {
@@ -179,6 +281,7 @@ export const StudyHub: React.FC<StudyHubProps> = ({
 
   const tabs: { id: StudyTab; label: string; icon: React.ComponentType<{ className?: string }>; count?: number }[] = [
     { id: 'search', label: 'Search', icon: Search },
+    { id: 'strongs', label: "Strong's", icon: Languages },
     { id: 'highlights', label: 'Highlights', icon: Highlighter, count: Object.keys(annotations).length },
     { id: 'notes', label: 'Reflections', icon: FileText, count: reflectionItems.length },
     {
@@ -278,10 +381,53 @@ export const StudyHub: React.FC<StudyHubProps> = ({
           )}
 
           {searchResults !== null && (
-            <div className="space-y-3">
-              <div className="text-xs text-slate-500 dark:text-slate-400">
-                Showing {searchResults.length} of {searchTotal.toLocaleString()} result
-                {searchTotal === 1 ? '' : 's'} in <strong>{searchedTr}</strong>
+            <div ref={searchTopRef} className="space-y-3 scroll-mt-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+                <span>
+                  {searchTotal > 0 ? (
+                    <>
+                      Showing <strong>{searchRangeStart}–{searchRangeEnd}</strong> of{' '}
+                      <strong>{searchTotal.toLocaleString()}</strong> result
+                      {searchTotal === 1 ? '' : 's'} in <strong>{searchedTr}</strong>
+                    </>
+                  ) : (
+                    <>
+                      0 results in <strong>{searchedTr}</strong>
+                    </>
+                  )}
+                </span>
+
+                {totalSearchPages > 1 && (
+                  <div className="inline-flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={searching || searchPage <= 1}
+                      onClick={() =>
+                        executeBibleSearch(activeSearchQuery || searchQuery, searchPage - 1, activeSearchTr)
+                      }
+                      aria-label="Previous search results page"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#1e293b] text-slate-700 dark:text-slate-200 hover:border-emerald-500/40 disabled:opacity-40 disabled:pointer-events-none transition-colors"
+                    >
+                      <ChevronLeft className="w-3.5 h-3.5" />
+                      Prev
+                    </button>
+                    <span className="px-2 tabular-nums font-medium text-slate-600 dark:text-slate-300">
+                      Page {searchPage} of {totalSearchPages}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={searching || searchPage >= totalSearchPages}
+                      onClick={() =>
+                        executeBibleSearch(activeSearchQuery || searchQuery, searchPage + 1, activeSearchTr)
+                      }
+                      aria-label="Next search results page"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#1e293b] text-slate-700 dark:text-slate-200 hover:border-emerald-500/40 disabled:opacity-40 disabled:pointer-events-none transition-colors"
+                    >
+                      Next
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
               </div>
 
               {searchResults.length === 0 ? (
@@ -289,28 +435,63 @@ export const StudyHub: React.FC<StudyHubProps> = ({
                   No verses matched “{searchQuery}”. Try a shorter word or another translation.
                 </div>
               ) : (
-                <div className="space-y-2.5">
-                  {searchResults.map((hit, idx) => (
-                    <button
-                      key={`${hit.bookId}:${hit.chapter}:${hit.verse ?? idx}`}
-                      type="button"
-                      onClick={() => onOpenPassage(hit.bookId, hit.chapter, hit.verse)}
-                      className="w-full text-left p-4 rounded-2xl bg-white dark:bg-[#1e293b] border border-slate-200 dark:border-slate-700/70 hover:border-emerald-500/40 transition-colors group"
-                    >
-                      <div className="flex items-center justify-between gap-2 mb-1.5">
-                        <span className="text-sm font-semibold text-emerald-700 dark:text-emerald-400">
-                          {hit.reference}
-                        </span>
-                        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-400 group-hover:text-emerald-500">
-                          Open <ArrowRight className="w-3 h-3" />
-                        </span>
-                      </div>
-                      <p className="font-serif text-sm text-slate-700 dark:text-slate-200 leading-relaxed">
-                        {hit.text}
-                      </p>
-                    </button>
-                  ))}
-                </div>
+                <>
+                  <div className="space-y-2.5">
+                    {searchResults.map((hit, idx) => (
+                      <button
+                        key={`${hit.bookId}:${hit.chapter}:${hit.verse ?? idx}`}
+                        type="button"
+                        onClick={() => onOpenPassage(hit.bookId, hit.chapter, hit.verse)}
+                        className="w-full text-left p-4 rounded-2xl bg-white dark:bg-[#1e293b] border border-slate-200 dark:border-slate-700/70 hover:border-emerald-500/40 transition-colors group"
+                      >
+                        <div className="flex items-center justify-between gap-2 mb-1.5">
+                          <span className="text-sm font-semibold text-emerald-700 dark:text-emerald-400">
+                            {hit.reference}
+                          </span>
+                          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-400 group-hover:text-emerald-500">
+                            Open <ArrowRight className="w-3 h-3" />
+                          </span>
+                        </div>
+                        <p className="font-serif text-sm text-slate-700 dark:text-slate-200 leading-relaxed">
+                          {hit.text}
+                        </p>
+                      </button>
+                    ))}
+                  </div>
+
+                  {totalSearchPages > 1 && (
+                    <div className="pt-2 flex flex-wrap items-center justify-between gap-3">
+                      <button
+                        type="button"
+                        disabled={searching || searchPage <= 1}
+                        onClick={() =>
+                          executeBibleSearch(activeSearchQuery || searchQuery, searchPage - 1, activeSearchTr)
+                        }
+                        className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-sm font-semibold bg-white dark:bg-[#1e293b] border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-emerald-500/50 disabled:opacity-40 disabled:pointer-events-none transition-colors"
+                      >
+                        <ChevronLeft className="w-4 h-4" />
+                        Previous Page
+                      </button>
+
+                      <span className="text-xs font-medium text-slate-500 dark:text-slate-400 tabular-nums">
+                        Page <strong className="text-slate-800 dark:text-slate-200">{searchPage}</strong> of{' '}
+                        <strong className="text-slate-800 dark:text-slate-200">{totalSearchPages}</strong>
+                      </span>
+
+                      <button
+                        type="button"
+                        disabled={searching || searchPage >= totalSearchPages}
+                        onClick={() =>
+                          executeBibleSearch(activeSearchQuery || searchQuery, searchPage + 1, activeSearchTr)
+                        }
+                        className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-sm font-semibold bg-emerald-600 hover:bg-emerald-500 text-white disabled:opacity-40 disabled:pointer-events-none transition-colors"
+                      >
+                        Next Page
+                        <ChevronRight className="w-4 h-4" />
+                      </button>
+                    </div>
+                  )}
+                </>
               )}
             </div>
           )}
@@ -323,6 +504,229 @@ export const StudyHub: React.FC<StudyHubProps> = ({
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
                 Search across all 66 books in seconds. Tap any result to jump straight to that verse in the Reader.
+              </p>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* TAB: STRONG'S LEXICON */}
+      {tab === 'strongs' && (
+        <section className="space-y-4">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              runStrongsLookup(strongsQuery);
+            }}
+            className="flex flex-col sm:flex-row gap-2.5"
+          >
+            <div className="relative flex-1">
+              <Languages className="w-4 h-4 text-amber-500 absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={strongsQuery}
+                onChange={(e) => setStrongsQuery(e.target.value)}
+                placeholder='Enter Strong’s number (e.g., "G26", "H7462") or word ("grace", "shepherd")...'
+                className="w-full pl-11 pr-4 py-3 rounded-2xl bg-white dark:bg-[#1e293b] border border-slate-200 dark:border-slate-700/80 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-500/40"
+              />
+            </div>
+
+            <div className="flex items-center gap-2">
+              {strongsHistory.length > 1 && (
+                <button
+                  type="button"
+                  onClick={handleStrongsBack}
+                  className="px-3.5 py-3 rounded-2xl bg-white dark:bg-[#1e293b] border border-slate-200 dark:border-slate-700/80 text-slate-700 dark:text-slate-200 text-sm font-semibold inline-flex items-center gap-1.5"
+                >
+                  <ArrowLeft className="w-4 h-4" />
+                  Back
+                </button>
+              )}
+              <button
+                type="submit"
+                disabled={strongsLoading || !strongsQuery.trim()}
+                className="px-5 py-3 rounded-2xl bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white text-sm font-semibold inline-flex items-center gap-2 shrink-0 transition-colors"
+              >
+                {strongsLoading ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Search className="w-4 h-4" />
+                )}
+                Look Up
+              </button>
+            </div>
+          </form>
+
+          {/* Starter Chips */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mr-1">
+              Popular words:
+            </span>
+            {STRONGS_STARTERS.map((s) => (
+              <button
+                key={s.code}
+                type="button"
+                onClick={() => runStrongsLookup(s.code)}
+                className={`px-3 py-1 rounded-xl text-xs font-semibold border transition-colors ${
+                  s.code.startsWith('H')
+                    ? 'bg-amber-500/10 border-amber-500/30 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20'
+                    : 'bg-sky-500/10 border-sky-500/30 text-sky-700 dark:text-sky-300 hover:bg-sky-500/20'
+                }`}
+              >
+                {s.code} · {s.label}
+              </button>
+            ))}
+          </div>
+
+          {strongsLoading && (
+            <div className="py-10 flex flex-col items-center justify-center gap-2.5 text-slate-400">
+              <Loader2 className="w-6 h-6 animate-spin text-amber-500" />
+              <span className="text-xs">Searching BDB / Thayer lexicon…</span>
+            </div>
+          )}
+
+          {!strongsLoading && strongsResults !== null && strongsResults.length === 0 && (
+            <div className="rounded-2xl bg-white dark:bg-[#1e293b] border border-slate-200 dark:border-slate-700/70 p-8 text-center text-sm text-slate-500 dark:text-slate-400">
+              No lexicon entries found for “{strongsQuery}”. Try a Strong’s number like <strong>G26</strong> or <strong>H7462</strong>, or a single English word.
+            </div>
+          )}
+
+          {!strongsLoading && strongsResults && strongsResults.length > 0 && (
+            <div className="space-y-3">
+              <div className="text-xs text-slate-500 dark:text-slate-400">
+                Showing {strongsResults.length} lexicon {strongsResults.length === 1 ? 'entry' : 'entries'}
+              </div>
+              {strongsResults.map((entry) => {
+                const isHebrew = entry.language === 'Hebrew';
+                return (
+                  <article
+                    key={entry.code}
+                    className="rounded-2xl bg-white dark:bg-[#1e293b] border border-slate-200 dark:border-slate-700/70 p-5 space-y-3.5"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className={`px-2.5 py-1 rounded-lg text-xs font-mono font-bold ${
+                            isHebrew
+                              ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30'
+                              : 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/30'
+                          }`}
+                        >
+                          {entry.code} · {entry.language}
+                        </span>
+                        {entry.partOfSpeech && (
+                          <span className="px-2 py-0.5 rounded-lg text-[11px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                            {entry.partOfSpeech}
+                          </span>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => handleSearchFromStrongs(entry)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white transition-colors"
+                      >
+                        <Search className="w-3.5 h-3.5" />
+                        Search Bible
+                      </button>
+                    </div>
+
+                    <div className="space-y-1">
+                      {entry.lexeme && (
+                        <div
+                          dir={isHebrew ? 'rtl' : 'ltr'}
+                          className={`text-3xl font-serif font-semibold text-slate-900 dark:text-slate-50 ${
+                            isHebrew ? 'text-right sm:text-left' : ''
+                          }`}
+                        >
+                          {entry.lexeme}
+                        </div>
+                      )}
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+                        {entry.transliteration && (
+                          <span className="font-semibold italic text-slate-700 dark:text-slate-200">
+                            {entry.transliteration}
+                          </span>
+                        )}
+                        {entry.pronunciation && (
+                          <span className="inline-flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400 font-mono">
+                            <Volume2 className="w-3.5 h-3.5" />
+                            {entry.pronunciation}
+                          </span>
+                        )}
+                      </div>
+                      {entry.shortDefinition && (
+                        <p className="text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                          Gloss: {entry.shortDefinition}
+                        </p>
+                      )}
+                    </div>
+
+                    {entry.outline.length > 0 ? (
+                      <div className="space-y-1 text-sm text-slate-700 dark:text-slate-200 leading-relaxed pt-3 border-t border-slate-200/80 dark:border-slate-700/70">
+                        {entry.outline.map((item, idx) => (
+                          <div
+                            key={idx}
+                            style={{ paddingLeft: `${item.level * 14}px` }}
+                            className={item.level === 0 ? 'font-medium' : 'text-slate-600 dark:text-slate-300 text-[13px]'}
+                          >
+                            {item.level > 0 && (
+                              <span className="text-slate-400 mr-1.5 select-none">•</span>
+                            )}
+                            {item.text}
+                          </div>
+                        ))}
+                      </div>
+                    ) : entry.rawFallback ? (
+                      <p className="text-sm text-slate-600 dark:text-slate-300 pt-3 border-t border-slate-200/80 dark:border-slate-700/70">
+                        {entry.rawFallback}
+                      </p>
+                    ) : null}
+
+                    {entry.strongsSummary && (
+                      <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#0f172a]/80 border border-slate-200/80 dark:border-slate-700/70 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                        <strong className="text-slate-800 dark:text-slate-100">Strong’s: </strong>
+                        {entry.strongsSummary}
+                      </div>
+                    )}
+
+                    {(entry.origin || entry.relatedCodes.length > 0) && (
+                      <div className="pt-2 border-t border-slate-200/80 dark:border-slate-700/70 flex flex-wrap items-center gap-2">
+                        {entry.origin && (
+                          <span className="text-xs text-slate-500 dark:text-slate-400">
+                            {entry.origin}
+                          </span>
+                        )}
+                        {entry.relatedCodes.map((rc) => (
+                          <button
+                            key={rc}
+                            type="button"
+                            onClick={() => runStrongsLookup(rc)}
+                            className={`px-2 py-0.5 rounded-lg text-xs font-mono font-semibold border transition-colors ${
+                              rc.startsWith('H')
+                                ? 'bg-amber-500/10 border-amber-500/30 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20'
+                                : 'bg-sky-500/10 border-sky-500/30 text-sky-700 dark:text-sky-300 hover:bg-sky-500/20'
+                            }`}
+                          >
+                            {rc} →
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </article>
+                );
+              })}
+            </div>
+          )}
+
+          {strongsResults === null && !strongsLoading && (
+            <div className="rounded-2xl bg-white dark:bg-[#1e293b] border border-slate-200 dark:border-slate-700/70 p-8 text-center space-y-2">
+              <Languages className="w-7 h-7 text-amber-400/70 mx-auto" />
+              <div className="text-sm font-medium text-slate-700 dark:text-slate-200">
+                Explore Hebrew &amp; Greek Word Meanings
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+                Look up any Strong’s number (like <strong>G26</strong> or <strong>H7462</strong>) or English keyword with zero API keys required.
               </p>
             </div>
           )}

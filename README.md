@@ -34,8 +34,8 @@ Download the installer for your device from the **[Releases](https://github.com/
   - **5 Built-In Zero-Setup Translations**: `KJV`, `BSB` (Berean Standard Bible, 2023), `WEB` (World English Bible), `ASV` (American Standard Version), and `NET` (New English Translation) — ready to read immediately with no API keys or accounts.
   - **Compare Mode**: Side-by-side Split View or Verse-by-Verse comparison between any two translations.
   - **Listen / Audio Mode**: Read-Aloud (TTS) with live verse highlighting, speed control (`0.75x–1.75x`), and Auto-Advance.
-  - **Study Tools**: Verse highlights, bookmarks, copy verse, **cross-references**, **Shareable Verse Card** PNG generator (with 3 calm themes), and personal reflections.
-- **Study Hub**: Zero-key full-Bible keyword search, filterable Highlights & Bookmarks, Reflections journal, and a **Prayer Journal** (active & answered tracking).
+  - **Study Tools**: **Strong’s Hebrew & Greek Word Study & Lexicon** (inline clickable words in `KJV` & `ASV`, per-verse Word Study drawer in *every* translation), verse highlights, bookmarks, copy verse, **cross-references**, **Shareable Verse Card** PNG generator (with 3 calm themes), and personal reflections.
+- **Study Hub**: Zero-key full-Bible keyword search, **Strong’s Lexicon lookup** (by number like `G26`/`H7462` or English keyword), filterable Highlights & Bookmarks, Reflections journal, and a **Prayer Journal** (active & answered tracking).
 - **Family / Household Profiles**: Keep independent reading plans, progress, notes, highlights, and prayers for multiple readers on one app or self-hosted server.
 - **Backup & Restore**: Export and import progress anytime as **JSON** or **CSV**.
 
@@ -48,7 +48,7 @@ No API keys or sign-ups are required — all 5 public/open translations work **o
 - **BSB (Berean Standard Bible, 2023)**, **WEB (World English Bible)**, and **ASV (American Standard Version)** via `bible.helloao.org`.
 - **KJV (King James Version)** via `bible.helloao.org` / `bible-api.com` plus bundled offline sample passages.
 - **NET (New English Translation)** via `labs.bible.org`.
-- **Full-Bible Keyword Search** via `bolls.life` (no API key required).
+- **Full-Bible Keyword Search** & **Strong’s Hebrew/Greek Concordance & Lexicon (BDB / Thayer)** via `bolls.life` (no API key required).
 
 Opened chapters are cached locally (`localStorage`, up to 120 chapters) so they load instantly and remain readable offline.
 

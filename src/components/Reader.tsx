@@ -13,6 +13,7 @@ import {
   Heart,
   Image as ImageIcon,
   KeyRound,
+  Languages,
   Loader2,
   RefreshCw,
   Settings as SettingsIcon,
@@ -29,17 +30,21 @@ import {
 } from '../data/bibleBooks';
 import { getCrossReferences } from '../data/crossReferences';
 import { fetchChapter } from '../services/bibleApi';
+import { fetchStrongsChapter } from '../services/strongsApi';
 import type {
   AppPreferences,
   ChapterContent,
   ChapterProgress,
   FontSize,
   HighlightColor,
+  StrongsChapterData,
+  StrongsToken,
   TranslationCode,
   TranslationMeta,
   VerseAnnotation,
 } from '../types/bible';
 import { AudioPlayerBar } from './AudioPlayerBar';
+import { StrongsDrawer, type StrongsVerseContext } from './StrongsDrawer';
 import type { VerseCardTarget } from './VerseCardModal';
 
 interface ReaderProps {
@@ -72,6 +77,7 @@ interface ReaderProps {
     text: string;
   }) => void;
   onOpenVerseCard: (target: VerseCardTarget) => void;
+  onSearchWord: (keyword: string) => void;
   onNotify: (message: string) => void;
 }
 
@@ -113,6 +119,7 @@ export const Reader: React.FC<ReaderProps> = ({
   onSetVerseAnnotation,
   onAddPrayerFromVerse,
   onOpenVerseCard,
+  onSearchWord,
   onNotify,
 }) => {
   const book = getBookById(bookId) ?? BIBLE_BOOKS[0];
@@ -130,6 +137,55 @@ export const Reader: React.FC<ReaderProps> = ({
   const [activeSpokenVerse, setActiveSpokenVerse] = useState<number | null>(null);
   const [pulsingVerse, setPulsingVerse] = useState<number | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
+  const [strongsChapter, setStrongsChapter] = useState<StrongsChapterData | null>(null);
+  const [loadingStrongs, setLoadingStrongs] = useState(false);
+  const [strongsDrawer, setStrongsDrawer] = useState<{
+    open: boolean;
+    code: string | null;
+    siblingCodes: string[];
+    wordInContext: string | null;
+    verseContext: StrongsVerseContext | null;
+  }>({
+    open: false,
+    code: null,
+    siblingCodes: [],
+    wordInContext: null,
+    verseContext: null,
+  });
+
+  // Load Strong's tagged chapter when Strong's mode is enabled for KJV/ASV
+  useEffect(() => {
+    if (
+      !preferences.strongsEnabled ||
+      (preferences.translation !== 'KJV' && preferences.translation !== 'ASV')
+    ) {
+      return;
+    }
+    let cancelled = false;
+    setLoadingStrongs(true);
+    fetchStrongsChapter(preferences.translation, book.id, chapter)
+      .then((res) => {
+        if (!cancelled) setStrongsChapter(res);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingStrongs(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [preferences.strongsEnabled, preferences.translation, book.id, chapter]);
+
+  const strongsVerseMap = useMemo(() => {
+    if (
+      !strongsChapter ||
+      strongsChapter.bookId !== book.id ||
+      strongsChapter.chapter !== chapter ||
+      strongsChapter.translation !== preferences.translation
+    ) {
+      return null;
+    }
+    return new Map(strongsChapter.verses.map((v) => [v.verse, v.tokens]));
+  }, [strongsChapter, book.id, chapter, preferences.translation]);
 
   // Load primary chapter
   useEffect(() => {
@@ -398,7 +454,69 @@ export const Reader: React.FC<ReaderProps> = ({
                 <sup className="text-[11px] font-sans font-semibold text-emerald-600/80 dark:text-emerald-400/80 mr-1.5 select-none tabular-nums">
                   {v.verse}
                 </sup>
-                <span>{v.text}</span>
+                {(() => {
+                  const inlineTokens: StrongsToken[] | undefined =
+                    allowActions &&
+                    preferences.strongsEnabled &&
+                    (content.translation === 'KJV' || content.translation === 'ASV') &&
+                    strongsVerseMap
+                      ? strongsVerseMap.get(v.verse)
+                      : undefined;
+                  if (!inlineTokens || inlineTokens.length === 0) {
+                    return <span>{v.text}</span>;
+                  }
+                  return (
+                    <span>
+                      {inlineTokens.map((tok, idx) => {
+                        if (!tok.isWord || tok.strongs.length === 0) {
+                          return <React.Fragment key={idx}>{tok.text}</React.Fragment>;
+                        }
+                        const primary = tok.strongs[0];
+                        const isHeb = primary.startsWith('H');
+                        return (
+                          <button
+                            key={idx}
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setStrongsDrawer({
+                                open: true,
+                                code: primary,
+                                siblingCodes: tok.strongs,
+                                wordInContext: tok.text,
+                                verseContext: {
+                                  bookId: book.id,
+                                  bookName: book.name,
+                                  chapter,
+                                  verse: v.verse,
+                                  translation: content.translation,
+                                  verseText: v.text,
+                                },
+                              });
+                            }}
+                            title={`Strong's ${tok.strongs.join(', ')}`}
+                            className={`inline border-b border-dotted transition-colors cursor-pointer ${
+                              isHeb
+                                ? 'border-amber-500/60 hover:bg-amber-500/15 hover:text-amber-800 dark:hover:text-amber-200'
+                                : 'border-sky-500/60 hover:bg-sky-500/15 hover:text-sky-800 dark:hover:text-sky-200'
+                            } rounded-[3px]`}
+                          >
+                            {tok.text}
+                            <sup
+                              className={`font-sans font-mono text-[9px] ml-0.5 select-none ${
+                                isHeb
+                                  ? 'text-amber-600/85 dark:text-amber-400/85'
+                                  : 'text-sky-600/85 dark:text-sky-400/85'
+                              }`}
+                            >
+                              {primary}
+                            </sup>
+                          </button>
+                        );
+                      })}
+                    </span>
+                  );
+                })()}
                 {ann?.bookmarked && (
                   <Bookmark className="w-3.5 h-3.5 inline-block ml-1.5 -mt-0.5 text-sky-500 fill-sky-500" />
                 )}
@@ -493,6 +611,29 @@ export const Reader: React.FC<ReaderProps> = ({
                     >
                       <ImageIcon className="w-3.5 h-3.5" />
                       Card
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setStrongsDrawer({
+                          open: true,
+                          code: null,
+                          siblingCodes: [],
+                          wordInContext: null,
+                          verseContext: {
+                            bookId: book.id,
+                            bookName: book.name,
+                            chapter,
+                            verse: v.verse,
+                            translation: content.translation,
+                            verseText: v.text,
+                          },
+                        })
+                      }
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-500/10 transition-colors"
+                    >
+                      <Languages className="w-3.5 h-3.5" />
+                      Word Study
                     </button>
                   </div>
 
@@ -719,6 +860,22 @@ export const Reader: React.FC<ReaderProps> = ({
               <button
                 type="button"
                 onClick={() =>
+                  onUpdatePreferences({ strongsEnabled: !preferences.strongsEnabled })
+                }
+                title="Toggle Strong's Hebrew & Greek word tags"
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-semibold border transition-colors ${
+                  preferences.strongsEnabled
+                    ? 'bg-amber-500/15 border-amber-500/40 text-amber-700 dark:text-amber-300'
+                    : 'bg-white dark:bg-[#1e293b] border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-600'
+                }`}
+              >
+                <Languages className="w-3.5 h-3.5" />
+                Strong’s
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
                   onUpdatePreferences({ compareEnabled: !preferences.compareEnabled })
                 }
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-semibold border transition-colors ${
@@ -804,9 +961,38 @@ export const Reader: React.FC<ReaderProps> = ({
             {book.name} {chapter}
           </h1>
           <p className="text-xs text-slate-400 dark:text-slate-500 mt-2">
-            Tap any verse to highlight, save, view cross-references, pray, or create a shareable card
+            Tap any verse to highlight, save, view cross-references, word study, pray, or create a shareable card
           </p>
         </div>
+
+        {preferences.strongsEnabled &&
+          preferences.translation !== 'KJV' &&
+          preferences.translation !== 'ASV' && (
+            <div className="mb-6 px-4 py-3 rounded-2xl bg-amber-500/10 border border-amber-500/30 flex flex-wrap items-center justify-between gap-2.5 text-xs text-amber-800 dark:text-amber-200">
+              <span>
+                Inline Strong’s tags appear in <strong>KJV</strong> &amp; <strong>ASV</strong>. In{' '}
+                <strong>{preferences.translation}</strong>, tap any verse → <strong>Word Study</strong>{' '}
+                to inspect Hebrew/Greek definitions.
+              </span>
+              <button
+                type="button"
+                onClick={() => onUpdatePreferences({ translation: 'KJV' })}
+                className="px-3 py-1 rounded-lg font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 transition-colors shrink-0"
+              >
+                Switch to KJV
+              </button>
+            </div>
+          )}
+
+        {preferences.strongsEnabled &&
+          (preferences.translation === 'KJV' || preferences.translation === 'ASV') &&
+          loadingStrongs &&
+          !strongsVerseMap && (
+            <div className="mb-5 inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-amber-500/10 border border-amber-500/25 text-xs text-amber-700 dark:text-amber-300">
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              Loading Strong’s word tags…
+            </div>
+          )}
 
         {!preferences.compareEnabled ? (
           primaryContent ? (
@@ -988,6 +1174,16 @@ export const Reader: React.FC<ReaderProps> = ({
           <ChevronRight className="w-5 h-5" />
         </button>
       </div>
+
+      <StrongsDrawer
+        isOpen={strongsDrawer.open}
+        onClose={() => setStrongsDrawer((prev) => ({ ...prev, open: false }))}
+        initialCode={strongsDrawer.code}
+        initialSiblingCodes={strongsDrawer.siblingCodes}
+        wordInContext={strongsDrawer.wordInContext}
+        verseContext={strongsDrawer.verseContext}
+        onSearchWord={onSearchWord}
+      />
     </div>
   );
 };

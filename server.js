@@ -633,9 +633,11 @@ app.get('/api/bible/search/:translation', async (req, res) => {
   const requestedTr = String(req.params.translation || 'ESV').toUpperCase();
   const query = String(req.query.q || '').trim();
   const limit = Math.max(1, Math.min(50, Number(req.query.limit) || 25));
+  const page = Math.max(1, Math.min(200, Number(req.query.page) || 1));
+  const offset = (page - 1) * limit;
 
   if (!query) {
-    return res.json({ hits: [], total: 0, searchedTranslation: requestedTr });
+    return res.json({ hits: [], total: 0, page: 1, pageSize: limit, searchedTranslation: requestedTr });
   }
 
   let effectiveTr = requestedTr;
@@ -648,7 +650,11 @@ app.get('/api/bible/search/:translation', async (req, res) => {
       if (!esvKey) {
         return res.status(400).json({ error: 'ESV_API_KEY is not configured.' });
       }
-      const params = new URLSearchParams({ q: query, 'page-size': String(limit) });
+      const params = new URLSearchParams({
+        q: query,
+        'page-size': String(limit),
+        page: String(page),
+      });
       const r = await fetch(`https://api.esv.org/v3/passage/search/?${params.toString()}`, {
         headers: { Authorization: `Token ${esvKey}` },
       });
@@ -674,6 +680,8 @@ app.get('/api/bible/search/:translation', async (req, res) => {
       return res.json({
         hits,
         total: Number(data.total_results ?? hits.length),
+        page,
+        pageSize: limit,
         searchedTranslation: 'ESV',
         message: noteMessage,
       });
@@ -688,7 +696,7 @@ app.get('/api/bible/search/:translation', async (req, res) => {
     if (apiBibleKey && bibleId && effectiveTr !== 'NET') {
       const url =
         `https://rest.api.bible/v1/bibles/${encodeURIComponent(bibleId)}/search` +
-        `?query=${encodeURIComponent(query)}&limit=${limit}&sort=relevance`;
+        `?query=${encodeURIComponent(query)}&limit=${limit}&offset=${offset}&sort=relevance`;
       const r = await fetch(url, {
         headers: { 'api-key': apiBibleKey, Accept: 'application/json' },
       });
@@ -718,19 +726,21 @@ app.get('/api/bible/search/:translation', async (req, res) => {
         return res.json({
           hits,
           total: Number(data?.data?.total ?? hits.length),
+          page,
+          pageSize: limit,
           searchedTranslation: effectiveTr,
           message: noteMessage,
         });
       }
     }
 
-    // 3. Zero-key full-Bible keyword search via Bolls.life (BSB, KJV, WEB)
-    const BOLLS_SEARCH_TR = { BSB: 'BSB', KJV: 'KJV', WEB: 'WEB' };
+    // 3. Zero-key full-Bible keyword search via Bolls.life (BSB, KJV, WEB, ASV, NET)
+    const BOLLS_SEARCH_TR = { BSB: 'BSB', KJV: 'KJV', WEB: 'WEB', ASV: 'ASV', NET: 'NET' };
     const bollsTr = BOLLS_SEARCH_TR[effectiveTr] || 'BSB';
     if (!BOLLS_SEARCH_TR[effectiveTr]) {
       noteMessage = `Showing matches from ${bollsTr} for keyword search.`;
     }
-    const bollsUrl = `https://bolls.life/v2/find/${bollsTr}?search=${encodeURIComponent(query)}&limit=${limit}`;
+    const bollsUrl = `https://bolls.life/v2/find/${bollsTr}?search=${encodeURIComponent(query)}&limit=${limit}&page=${page}`;
     const br = await fetch(bollsUrl, { headers: { 'User-Agent': 'DailyBibleReading/1.0' } });
     if (!br.ok) {
       return res.status(502).json({ error: `Scripture search returned HTTP ${br.status}` });
@@ -763,12 +773,85 @@ app.get('/api/bible/search/:translation', async (req, res) => {
     return res.json({
       hits,
       total: Number(bdata?.total ?? hits.length),
+      page,
+      pageSize: limit,
       searchedTranslation: bollsTr,
       message: noteMessage,
     });
   } catch (err) {
     console.error(`Search error (${effectiveTr} "${query}"):`, err.message);
     return res.status(502).json({ error: 'Unable to complete scripture search right now' });
+  }
+});
+
+// --- Strong's Concordance & Lexicon Proxy (zero API key via bolls.life) ---
+app.get('/api/bible/strongs/chapter/:translation/:bookId/:chapter', async (req, res) => {
+  const rawTr = String(req.params.translation || 'KJV').toUpperCase();
+  const tr = rawTr === 'ASV' ? 'ASV' : 'KJV';
+  const bookId = String(req.params.bookId || '').toUpperCase();
+  const chapter = Number(req.params.chapter);
+  const bookName = BOOK_NAMES[bookId];
+
+  if (!bookName || !Number.isInteger(chapter) || chapter < 1) {
+    return res.status(400).json({ error: 'Invalid bookId or chapter' });
+  }
+
+  const bookIdx = BOOK_ORDER.indexOf(bookId);
+  if (bookIdx < 0) {
+    return res.status(400).json({ error: 'Unknown bookId' });
+  }
+  const bookNum = bookIdx + 1;
+  const testament = bookNum <= 39 ? 'OT' : 'NT';
+
+  try {
+    const r = await fetch(`https://bolls.life/get-text/${tr}/${bookNum}/${chapter}/`);
+    if (!r.ok) {
+      return res.status(502).json({ error: `Strong's chapter provider returned HTTP ${r.status}` });
+    }
+    const data = await r.json();
+    const verses = Array.isArray(data)
+      ? data
+          .map((v) => ({
+            verse: Number(v.verse),
+            rawText: String(v.text || ''),
+          }))
+          .filter((v) => Number.isInteger(v.verse) && v.verse >= 1 && v.rawText)
+      : [];
+    return res.json({
+      translation: tr,
+      bookId,
+      bookName,
+      chapter,
+      testament,
+      verses,
+    });
+  } catch (err) {
+    console.error(`Strong's chapter error (${tr} ${bookId} ${chapter}):`, err.message);
+    return res.status(502).json({ error: "Unable to load Strong's chapter data right now" });
+  }
+});
+
+app.get('/api/bible/strongs/define/:query', async (req, res) => {
+  const query = String(req.params.query || '').trim().slice(0, 60);
+  if (!query) {
+    return res.status(400).json({ error: 'Missing Strongs query' });
+  }
+
+  try {
+    const r = await fetch(
+      `https://bolls.life/dictionary-definition/BDBT/${encodeURIComponent(query)}/`
+    );
+    if (!r.ok) {
+      return res.status(502).json({ error: `Strong's lexicon provider returned HTTP ${r.status}` });
+    }
+    const data = await r.json();
+    return res.json({
+      query,
+      entries: Array.isArray(data) ? data : [],
+    });
+  } catch (err) {
+    console.error(`Strong's define error ("${query}"):`, err.message);
+    return res.status(502).json({ error: "Unable to load Strong's definition right now" });
   }
 });
 

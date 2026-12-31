@@ -142,6 +142,7 @@ export function createDefaultPreferences(): AppPreferences {
     compareLayout: 'split',
     fontFamily: 'serif',
     fontSize: 'md',
+    strongsEnabled: false,
     catchUp: { mode: 'none' },
     apiKeys: createDefaultApiKeys(),
   };
@@ -286,6 +287,7 @@ export function normalizeAppState(raw: unknown): AppState {
       compareLayout,
       fontFamily,
       fontSize,
+      strongsEnabled: Boolean(rawPrefs.strongsEnabled),
       catchUp,
       apiKeys: {
         esvApiKey: typeof rawKeys.esvApiKey === 'string' ? rawKeys.esvApiKey : '',

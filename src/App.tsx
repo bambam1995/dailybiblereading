@@ -58,6 +58,10 @@ export function App() {
   const [activeView, setActiveView] = useState<AppView>('dashboard');
   const [previousView, setPreviousView] = useState<AppView>('dashboard');
   const [focusVerse, setFocusVerse] = useState<number | null>(null);
+  const [pendingStudySearch, setPendingStudySearch] = useState<{
+    query: string;
+    nonce: number;
+  } | null>(null);
   const [verseCardTarget, setVerseCardTarget] = useState<VerseCardTarget | null>(null);
   const [updateState, setUpdateState] = useState<DesktopUpdateState>(() =>
     createInitialUpdateState()
@@ -333,6 +337,11 @@ export function App() {
     },
     [activeView, commitState]
   );
+
+  const handleSearchWord = useCallback((keyword: string) => {
+    setPendingStudySearch({ query: keyword, nonce: Date.now() });
+    setActiveView('study');
+  }, []);
 
   const handleToggleChapter = useCallback(
     (bookId: string, chapter: number) => {
@@ -747,6 +756,7 @@ export function App() {
             onSetVerseAnnotation={handleSetVerseAnnotation}
             onAddPrayerFromVerse={handleAddPrayerFromVerse}
             onOpenVerseCard={setVerseCardTarget}
+            onSearchWord={handleSearchWord}
             onNotify={notify}
           />
         )}
@@ -758,6 +768,7 @@ export function App() {
             chapters={state.chapters}
             annotations={state.annotations}
             prayers={state.prayers}
+            initialSearch={pendingStudySearch}
             onOpenPassage={(b, c, v) => handleOpenChapter(b, c, v ?? null)}
             onUpdateChapterNote={(b, c, note) => handleUpdateChapterDetails(b, c, { note })}
             onRemoveAnnotation={handleRemoveAnnotation}

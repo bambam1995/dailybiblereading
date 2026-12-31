@@ -615,6 +615,8 @@ export function getEsvAudioUrl(bookId: string, chapter: number): string {
 export interface ScriptureSearchResponse {
   hits: SearchHit[];
   total: number;
+  page: number;
+  pageSize: number;
   searchedTranslation: TranslationCode;
   message?: string;
 }
@@ -623,14 +625,21 @@ export async function searchScripture(
   translation: TranslationCode,
   query: string,
   apiKeys?: ApiKeyConfig,
-  limit: number = 25
+  limit: number = 25,
+  page: number = 1
 ): Promise<ScriptureSearchResponse> {
+  const safePage = Math.max(1, Math.min(200, Math.floor(page) || 1));
+  const offset = (safePage - 1) * limit;
   const trimmed = query.trim();
   if (!trimmed) {
-    return { hits: [], total: 0, searchedTranslation: translation };
+    return { hits: [], total: 0, page: 1, pageSize: limit, searchedTranslation: translation };
   }
   try {
-    const params = new URLSearchParams({ q: trimmed, limit: String(limit) });
+    const params = new URLSearchParams({
+      q: trimmed,
+      limit: String(limit),
+      page: String(safePage),
+    });
     const res = await fetch(
       apiUrl(`/api/bible/search/${encodeURIComponent(translation)}?${params.toString()}`),
       { headers: buildKeyHeaders(translation, apiKeys) }
@@ -640,6 +649,8 @@ export async function searchScripture(
       return {
         hits: Array.isArray(data.hits) ? data.hits : [],
         total: Number(data.total ?? 0),
+        page: Number(data.page ?? safePage),
+        pageSize: Number(data.pageSize ?? limit),
         searchedTranslation: (data.searchedTranslation as TranslationCode) || translation,
         message: typeof data.message === 'string' ? data.message : undefined,
       };
@@ -654,7 +665,7 @@ export async function searchScripture(
   if (apiBibleKey && bibleId) {
     const url =
       `https://rest.api.bible/v1/bibles/${encodeURIComponent(bibleId)}/search` +
-      `?query=${encodeURIComponent(trimmed)}&limit=${limit}&sort=relevance`;
+      `?query=${encodeURIComponent(trimmed)}&limit=${limit}&offset=${offset}&sort=relevance`;
     const r = await fetch(url, { headers: { 'api-key': apiBibleKey, Accept: 'application/json' } });
     if (r.ok) {
       const data = await r.json();
@@ -678,7 +689,13 @@ export async function searchScripture(
           };
         })
         .filter((x: SearchHit | null): x is SearchHit => x !== null);
-      return { hits, total: Number(data?.data?.total ?? hits.length), searchedTranslation: translation };
+      return {
+        hits,
+        total: Number(data?.data?.total ?? hits.length),
+        page: safePage,
+        pageSize: limit,
+        searchedTranslation: translation,
+      };
     }
   }
 
@@ -687,13 +704,15 @@ export async function searchScripture(
     BSB: 'BSB',
     KJV: 'KJV',
     WEB: 'WEB',
+    ASV: 'ASV',
+    NET: 'NET',
   };
   const bollsTr = bollsMap[translation] || 'BSB';
   const noteMessage = bollsMap[translation]
     ? undefined
     : `Showing matches from ${bollsTr} for keyword search.`;
   const bollsRes = await fetch(
-    `https://bolls.life/v2/find/${bollsTr}?search=${encodeURIComponent(trimmed)}&limit=${limit}`
+    `https://bolls.life/v2/find/${bollsTr}?search=${encodeURIComponent(trimmed)}&limit=${limit}&page=${safePage}`
   );
   if (bollsRes.ok) {
     const bdata = await bollsRes.json();
@@ -723,6 +742,8 @@ export async function searchScripture(
     return {
       hits,
       total: Number(bdata?.total ?? hits.length),
+      page: safePage,
+      pageSize: limit,
       searchedTranslation: bollsTr,
       message: noteMessage,
     };

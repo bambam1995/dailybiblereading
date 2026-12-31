@@ -123,6 +123,7 @@ export interface AppPreferences {
   compareLayout: CompareLayout;
   fontFamily: FontFamily;
   fontSize: FontSize;
+  strongsEnabled?: boolean;
   catchUp: CatchUpConfig;
   apiKeys: ApiKeyConfig;
 }
@@ -178,4 +179,46 @@ export interface TranslationMeta {
   requiresKey: boolean;
   providerLabel: string;
   setupHint: string;
+}
+
+export interface StrongsToken {
+  text: string;
+  strongs: string[];
+  isWord: boolean;
+}
+
+export interface StrongsVerseData {
+  verse: number;
+  rawText: string;
+  tokens: StrongsToken[];
+}
+
+export interface StrongsChapterData {
+  translation: 'KJV' | 'ASV';
+  bookId: string;
+  chapter: number;
+  testament: Testament;
+  verses: StrongsVerseData[];
+  fetchedAt: string;
+}
+
+export interface StrongsOutlineItem {
+  level: number;
+  text: string;
+}
+
+export interface StrongsEntry {
+  code: string;
+  testament: Testament;
+  language: 'Hebrew' | 'Greek';
+  lexeme: string;
+  transliteration: string;
+  pronunciation: string;
+  shortDefinition: string;
+  partOfSpeech: string;
+  origin: string;
+  relatedCodes: string[];
+  strongsSummary: string;
+  outline: StrongsOutlineItem[];
+  rawFallback?: string;
 }
