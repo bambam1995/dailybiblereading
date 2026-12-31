@@ -371,19 +371,148 @@ const HELLOAO_COPYRIGHT = {
   KJV: 'Public Domain (King James Version)',
 };
 
+function finalizeSegments(rawSegments) {
+  const cleaned = [];
+  for (const seg of rawSegments) {
+    if (!seg || typeof seg.text !== 'string') continue;
+    const text = seg.text.replace(/\s+/g, ' ');
+    if (!text) continue;
+    const wordsOfJesus = Boolean(seg.wordsOfJesus);
+    const prev = cleaned[cleaned.length - 1];
+    if (prev && Boolean(prev.wordsOfJesus) === wordsOfJesus) {
+      prev.text += text;
+    } else {
+      cleaned.push(wordsOfJesus ? { text, wordsOfJesus: true } : { text });
+    }
+  }
+  while (cleaned.length > 0) {
+    cleaned[0].text = cleaned[0].text.replace(/^\s*¶\s*/, '').replace(/^\s+/, '');
+    if (!cleaned[0].text) cleaned.shift();
+    else break;
+  }
+  while (cleaned.length > 0) {
+    cleaned[cleaned.length - 1].text = cleaned[cleaned.length - 1].text.replace(/\s+$/, '');
+    if (!cleaned[cleaned.length - 1].text) cleaned.pop();
+    else break;
+  }
+  const fullText = cleaned.map((s) => s.text).join('').replace(/\s+/g, ' ').trim();
+  const hasRed = cleaned.some((s) => s.wordsOfJesus);
+  return hasRed ? { text: fullText, segments: cleaned } : { text: fullText };
+}
+
+function decodeEntitiesOnly(input) {
+  return String(input || '')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&mdash;|&#8212;/g, '—')
+    .replace(/&ndash;|&#8211;/g, '–')
+    .replace(/&lsquo;|&#8216;/g, '‘')
+    .replace(/&rsquo;|&#8217;/g, '’')
+    .replace(/&ldquo;|&#8220;/g, '“')
+    .replace(/&rdquo;|&#8221;/g, '”')
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, code) => String.fromCharCode(Number(code)));
+}
+
+function parseHtmlVersesWithRedClass(html, verseNumRegex, redClassRegex) {
+  const src = String(html || '');
+  const verses = [];
+  let currentVerse = null;
+  let currentSegments = [];
+  let spanStack = [];
+
+  const flushVerse = () => {
+    if (currentVerse !== null && currentVerse >= 1) {
+      const finalized = finalizeSegments(currentSegments);
+      if (finalized.text) {
+        verses.push({ verse: currentVerse, ...finalized });
+      }
+    }
+    currentSegments = [];
+  };
+
+  const pushText = (rawText) => {
+    if (currentVerse === null || !rawText) return;
+    const decoded = decodeEntitiesOnly(rawText);
+    if (!decoded) return;
+    const inRed = spanStack.some(Boolean);
+    currentSegments.push({ text: decoded, wordsOfJesus: inRed });
+  };
+
+  // Match verse markers first, then HTML tags
+  const combinedRegex = new RegExp(
+    `${verseNumRegex.source}|<\\/?span\\b[^>]*>|<\\/?p\\b[^>]*>|<br\\s*\\/?>|<[^>]+>`,
+    'gi'
+  );
+  let lastIdx = 0;
+  let match;
+  while ((match = combinedRegex.exec(src)) !== null) {
+    if (match.index > lastIdx) {
+      pushText(src.slice(lastIdx, match.index));
+    }
+    const token = match[0];
+    if (match[1] !== undefined) {
+      flushVerse();
+      currentVerse = Number(match[1]);
+      // Reset stack only if the verse marker wasn't wrapped inside a still-open span
+      // (check ESV b.verse-num woc case: keep current stack untouched)
+    } else if (/^<span\b/i.test(token)) {
+      const isSelfClosing = /\/>$/.test(token);
+      if (!isSelfClosing) {
+        const classMatch = token.match(/\bclass=["']([^"']*)["']/i);
+        const isRed = Boolean(classMatch && redClassRegex.test(classMatch[1]));
+        spanStack.push(isRed);
+      }
+    } else if (/^<\/span>/i.test(token)) {
+      if (spanStack.length > 0) spanStack.pop();
+    } else if (/^<\/?p\b/i.test(token) || /^<br\b/i.test(token)) {
+      pushText(' ');
+    }
+    lastIdx = match.index + token.length;
+  }
+  if (lastIdx < src.length) {
+    pushText(src.slice(lastIdx));
+  }
+  flushVerse();
+  return verses;
+}
+
+function parseEsvHtmlVerses(html) {
+  return parseHtmlVersesWithRedClass(
+    html,
+    /<b[^>]*class="[^"]*\b(?:verse-num|chapter-num)\b[^"]*"[^>]*>(?:\d+:)?(\d+)(?:&nbsp;|\s)*<\/b>/,
+    /\bwoc\b/i
+  );
+}
+
+function parseApiBibleHtmlVerses(html) {
+  return parseHtmlVersesWithRedClass(
+    html,
+    /<span[^>]*class="[^"]*\bv\b[^"]*"[^>]*>(\d+)<\/span>/,
+    /\bwj\b/i
+  );
+}
+
 function parseHelloAoVerses(data) {
   const items = Array.isArray(data?.chapter?.content) ? data.chapter.content : [];
   const verses = [];
   for (const item of items) {
     if (!item || item.type !== 'verse' || !Number.isInteger(Number(item.number))) continue;
     const parts = Array.isArray(item.content) ? item.content : [];
-    let text = '';
+    const rawSegments = [];
+    let prevText = '';
     for (const part of parts) {
       let chunk = '';
+      let isJesus = false;
       if (typeof part === 'string') {
         chunk = part;
       } else if (part && typeof part.text === 'string') {
         chunk = part.text;
+        isJesus = Boolean(part.wordsOfJesus);
       } else if (part && part.lineBreak) {
         chunk = ' ';
       } else {
@@ -391,17 +520,18 @@ function parseHelloAoVerses(data) {
       }
       if (!chunk) continue;
       if (
-        text &&
-        !/\s$/.test(text) &&
+        prevText &&
+        !/\s$/.test(prevText) &&
         !/^[\s.,;:!?)\]”’—–]/.test(chunk)
       ) {
-        text += ' ';
+        chunk = ` ${chunk}`;
       }
-      text += chunk;
+      rawSegments.push({ text: chunk, wordsOfJesus: isJesus });
+      prevText = chunk;
     }
-    const clean = text.replace(/\s+/g, ' ').trim();
-    if (clean) {
-      verses.push({ verse: Number(item.number), text: clean });
+    const finalized = finalizeSegments(rawSegments);
+    if (finalized.text) {
+      verses.push({ verse: Number(item.number), ...finalized });
     }
   }
   return verses;
@@ -881,23 +1011,47 @@ app.get('/api/bible/:translation/:bookId/:chapter', async (req, res) => {
             'Add ESV_API_KEY to .env (or paste your key in Settings) to load ESV. Free keys are available at api.esv.org.',
         });
       }
-      const params = new URLSearchParams({
+      const htmlParams = new URLSearchParams({
         q: reference,
         'include-passage-references': 'false',
         'include-verse-numbers': 'true',
+        'include-first-verse-numbers': 'true',
         'include-footnotes': 'false',
         'include-headings': 'false',
-        'include-short-copyright': 'true',
+        'include-short-copyright': 'false',
+        'include-audio-link': 'false',
       });
-      const r = await fetch(`https://api.esv.org/v3/passage/text/?${params.toString()}`, {
-        headers: { Authorization: `Token ${esvKey}` },
-      });
-      if (!r.ok) {
-        return res.status(502).json({ error: `ESV API returned HTTP ${r.status}` });
+      let verses = [];
+      try {
+        const hr = await fetch(`https://api.esv.org/v3/passage/html/?${htmlParams.toString()}`, {
+          headers: { Authorization: `Token ${esvKey}` },
+        });
+        if (hr.ok) {
+          const hdata = await hr.json();
+          const passageHtml = Array.isArray(hdata.passages) ? hdata.passages.join('\n') : '';
+          verses = parseEsvHtmlVerses(passageHtml);
+        }
+      } catch (_) {}
+
+      if (verses.length === 0) {
+        const params = new URLSearchParams({
+          q: reference,
+          'include-passage-references': 'false',
+          'include-verse-numbers': 'true',
+          'include-footnotes': 'false',
+          'include-headings': 'false',
+          'include-short-copyright': 'true',
+        });
+        const r = await fetch(`https://api.esv.org/v3/passage/text/?${params.toString()}`, {
+          headers: { Authorization: `Token ${esvKey}` },
+        });
+        if (!r.ok) {
+          return res.status(502).json({ error: `ESV API returned HTTP ${r.status}` });
+        }
+        const data = await r.json();
+        const passage = Array.isArray(data.passages) ? data.passages.join('\n') : '';
+        verses = parseBracketedVerses(passage);
       }
-      const data = await r.json();
-      const passage = Array.isArray(data.passages) ? data.passages.join('\n') : '';
-      const verses = parseBracketedVerses(passage);
       return res.json({
         translation: 'ESV',
         bookId,
@@ -918,15 +1072,17 @@ app.get('/api/bible/:translation/:bookId/:chapter', async (req, res) => {
       ).trim();
       const bibleId = String(req.headers['x-api-bible-id'] || envIds[translation] || '').trim();
 
-      if (apiBibleKey && bibleId) {
+      // Prefer HelloAO for BSB (has native Red Letters); use API.Bible for WEB/ASV or explicit header overrides
+      const explicitBibleId = String(req.headers['x-api-bible-id'] || '').trim();
+      if (apiBibleKey && bibleId && (translation !== 'BSB' || explicitBibleId)) {
         try {
           const url =
             `https://rest.api.bible/v1/bibles/${encodeURIComponent(bibleId)}/chapters/${bookId}.${chapter}` +
-            '?content-type=text&include-notes=false&include-titles=false&include-chapter-numbers=false&include-verse-numbers=true';
+            '?content-type=html&include-notes=false&include-titles=false&include-chapter-numbers=false&include-verse-numbers=true';
           const r = await fetch(url, { headers: { 'api-key': apiBibleKey } });
           if (r.ok) {
             const data = await r.json();
-            const verses = parseBracketedVerses(String(data?.data?.content || ''));
+            const verses = parseApiBibleHtmlVerses(String(data?.data?.content || ''));
             if (verses.length > 0) {
               return res.json({
                 translation,
@@ -983,13 +1139,24 @@ app.get('/api/bible/:translation/:bookId/:chapter', async (req, res) => {
 
       const url =
         `https://rest.api.bible/v1/bibles/${encodeURIComponent(bibleId)}/chapters/${bookId}.${chapter}` +
-        '?content-type=text&include-notes=false&include-titles=false&include-chapter-numbers=false&include-verse-numbers=true';
+        '?content-type=html&include-notes=false&include-titles=false&include-chapter-numbers=false&include-verse-numbers=true';
       const r = await fetch(url, { headers: { 'api-key': apiBibleKey } });
       if (!r.ok) {
         return res.status(502).json({ error: `API.Bible returned HTTP ${r.status}` });
       }
       const data = await r.json();
-      const verses = parseBracketedVerses(String(data?.data?.content || ''));
+      let verses = parseApiBibleHtmlVerses(String(data?.data?.content || ''));
+      if (verses.length === 0) {
+        const tr = await fetch(
+          `https://rest.api.bible/v1/bibles/${encodeURIComponent(bibleId)}/chapters/${bookId}.${chapter}` +
+            '?content-type=text&include-notes=false&include-titles=false&include-chapter-numbers=false&include-verse-numbers=true',
+          { headers: { 'api-key': apiBibleKey } }
+        );
+        if (tr.ok) {
+          const tdata = await tr.json();
+          verses = parseBracketedVerses(String(tdata?.data?.content || ''));
+        }
+      }
       return res.json({
         translation,
         bookId,
@@ -1030,7 +1197,7 @@ app.get('/api/bible/:translation/:bookId/:chapter', async (req, res) => {
       });
     }
 
-    // --- KJV (optional API.Bible override, otherwise built-in bible-api.com) ---
+    // --- KJV (HelloAO Red Letter primary, optional API.Bible override, bible-api.com fallback) ---
     if (translation === 'KJV') {
       const apiBibleKey = String(
         req.headers['x-api-bible-key'] || process.env.API_BIBLE_KEY || ''
@@ -1038,13 +1205,36 @@ app.get('/api/bible/:translation/:bookId/:chapter', async (req, res) => {
       const kjvId = String(req.headers['x-api-bible-id'] || envIds.KJV || '').trim();
 
       if (apiBibleKey && kjvId) {
-        const url =
-          `https://rest.api.bible/v1/bibles/${encodeURIComponent(kjvId)}/chapters/${bookId}.${chapter}` +
-          '?content-type=text&include-notes=false&include-titles=false&include-chapter-numbers=false&include-verse-numbers=true';
-        const r = await fetch(url, { headers: { 'api-key': apiBibleKey } });
-        if (r.ok) {
-          const data = await r.json();
-          const verses = parseBracketedVerses(String(data?.data?.content || ''));
+        try {
+          const url =
+            `https://rest.api.bible/v1/bibles/${encodeURIComponent(kjvId)}/chapters/${bookId}.${chapter}` +
+            '?content-type=html&include-notes=false&include-titles=false&include-chapter-numbers=false&include-verse-numbers=true';
+          const r = await fetch(url, { headers: { 'api-key': apiBibleKey } });
+          if (r.ok) {
+            const data = await r.json();
+            const verses = parseApiBibleHtmlVerses(String(data?.data?.content || ''));
+            if (verses.length > 0) {
+              return res.json({
+                translation: 'KJV',
+                bookId,
+                bookName,
+                chapter,
+                reference,
+                verses,
+                copyright: data?.data?.copyright || 'Public Domain (KJV)',
+              });
+            }
+          }
+        } catch (_) {}
+      }
+
+      try {
+        const hr = await fetch(
+          `https://bible.helloao.org/api/eng_kjv/${encodeURIComponent(bookId)}/${chapter}.json`
+        );
+        if (hr.ok) {
+          const hdata = await hr.json();
+          const verses = parseHelloAoVerses(hdata);
           if (verses.length > 0) {
             return res.json({
               translation: 'KJV',
@@ -1053,11 +1243,11 @@ app.get('/api/bible/:translation/:bookId/:chapter', async (req, res) => {
               chapter,
               reference,
               verses,
-              copyright: data?.data?.copyright || 'Public Domain (KJV)',
+              copyright: HELLOAO_COPYRIGHT.KJV,
             });
           }
         }
-      }
+      } catch (_) {}
 
       const r = await fetch(
         `https://bible-api.com/${encodeURIComponent(reference)}?translation=kjv`

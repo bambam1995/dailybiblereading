@@ -9,9 +9,10 @@ import type {
   ServerApiStatus,
   TranslationCode,
   TranslationMeta,
+  VerseSegment,
 } from '../types/bible';
 
-const CACHE_KEY = 'dbr_chapter_cache_v1';
+const CACHE_KEY = 'dbr_chapter_cache_v2';
 const MAX_CACHE_ENTRIES = 120;
 
 export const TRANSLATIONS: TranslationMeta[] = [
@@ -279,6 +280,35 @@ const HELLOAO_COPYRIGHT: Partial<Record<TranslationCode, string>> = {
   KJV: 'Public Domain (King James Version)',
 };
 
+function finalizeSegments(rawSegments: VerseSegment[]): { text: string; segments?: VerseSegment[] } {
+  const cleaned: VerseSegment[] = [];
+  for (const seg of rawSegments) {
+    if (!seg || typeof seg.text !== 'string') continue;
+    const text = seg.text.replace(/\s+/g, ' ');
+    if (!text) continue;
+    const wordsOfJesus = Boolean(seg.wordsOfJesus);
+    const prev = cleaned[cleaned.length - 1];
+    if (prev && Boolean(prev.wordsOfJesus) === wordsOfJesus) {
+      prev.text += text;
+    } else {
+      cleaned.push(wordsOfJesus ? { text, wordsOfJesus: true } : { text });
+    }
+  }
+  while (cleaned.length > 0) {
+    cleaned[0].text = cleaned[0].text.replace(/^\s*¶\s*/, '').replace(/^\s+/, '');
+    if (!cleaned[0].text) cleaned.shift();
+    else break;
+  }
+  while (cleaned.length > 0) {
+    cleaned[cleaned.length - 1].text = cleaned[cleaned.length - 1].text.replace(/\s+$/, '');
+    if (!cleaned[cleaned.length - 1].text) cleaned.pop();
+    else break;
+  }
+  const fullText = cleaned.map((s) => s.text).join('').replace(/\s+/g, ' ').trim();
+  const hasRed = cleaned.some((s) => s.wordsOfJesus);
+  return hasRed ? { text: fullText, segments: cleaned } : { text: fullText };
+}
+
 function parseHelloAoVerses(data: unknown): BibleVerse[] {
   const root = data as { chapter?: { content?: Array<{ type?: string; number?: number; content?: unknown[] }> } };
   const items = Array.isArray(root?.chapter?.content) ? root.chapter!.content! : [];
@@ -286,27 +316,31 @@ function parseHelloAoVerses(data: unknown): BibleVerse[] {
   for (const item of items) {
     if (!item || item.type !== 'verse' || !Number.isInteger(Number(item.number))) continue;
     const parts = Array.isArray(item.content) ? item.content : [];
-    let text = '';
+    const rawSegments: VerseSegment[] = [];
+    let prevText = '';
     for (const part of parts) {
       let chunk = '';
+      let isJesus = false;
       if (typeof part === 'string') {
         chunk = part;
       } else if (part && typeof part === 'object' && 'text' in part && typeof (part as { text: unknown }).text === 'string') {
         chunk = (part as { text: string }).text;
+        isJesus = Boolean((part as { wordsOfJesus?: boolean }).wordsOfJesus);
       } else if (part && typeof part === 'object' && 'lineBreak' in part) {
         chunk = ' ';
       } else {
         continue;
       }
       if (!chunk) continue;
-      if (text && !/\s$/.test(text) && !/^[\s.,;:!?)\]”’—–]/.test(chunk)) {
-        text += ' ';
+      if (prevText && !/\s$/.test(prevText) && !/^[\s.,;:!?)\]”’—–]/.test(chunk)) {
+        chunk = ` ${chunk}`;
       }
-      text += chunk;
+      rawSegments.push({ text: chunk, wordsOfJesus: isJesus });
+      prevText = chunk;
     }
-    const clean = text.replace(/\s+/g, ' ').trim();
-    if (clean) {
-      verses.push({ verse: Number(item.number), text: clean });
+    const finalized = finalizeSegments(rawSegments);
+    if (finalized.text) {
+      verses.push({ verse: Number(item.number), ...finalized });
     }
   }
   return verses;
@@ -346,8 +380,32 @@ async function tryDirectFetch(
   const reference = `${bookName} ${chapter}`;
   const now = new Date().toISOString();
 
-  // Direct CORS-friendly KJV fallback via bible-api.com
+  // Direct KJV fetch via HelloAO (includes Red Letter wordsOfJesus tags), fallback to bible-api.com
   if (translation === 'KJV') {
+    try {
+      const hres = await fetch(
+        `https://bible.helloao.org/api/eng_kjv/${encodeURIComponent(bookId)}/${chapter}.json`
+      );
+      if (hres.ok) {
+        const hdata = await hres.json();
+        const verses = parseHelloAoVerses(hdata);
+        if (verses.length > 0) {
+          return {
+            translation: 'KJV',
+            bookId,
+            bookName,
+            chapter,
+            reference,
+            verses,
+            source: 'api',
+            copyright: HELLOAO_COPYRIGHT.KJV,
+            fetchedAt: now,
+          };
+        }
+      }
+    } catch {
+      // Fall through to bible-api.com
+    }
     const res = await fetch(`https://bible-api.com/${encodeURIComponent(reference)}?translation=kjv`);
     if (!res.ok) return null;
     const data = await res.json();

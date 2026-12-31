@@ -1,19 +1,18 @@
-# Daily Bible Reading & Tracker
+# Selah — Daily Bible Reading & Tracker
 
-A calm, fast, privacy-first **Daily Bible Reading & Tracker** built with **React, TypeScript, Tailwind CSS, Electron, and Capacitor**. Read, listen, highlight, journal, track your yearly pace, and manage household profiles across **Windows, Mac, Android, and Web**.
+A calm, fast, privacy-first **Daily Bible Reading & Tracker** built with **React, TypeScript, Tailwind CSS, Electron, and Capacitor**. Read, listen, highlight, journal, track your yearly pace, and sync across **iPhone/iPad (PWA), Android, Windows, Mac, and Web**.
 
 ---
 
-## Downloads (Windows, Mac & Android)
+## Downloads & Instant iOS App
 
-Download the installer for your device from the **[Releases](https://github.com/bambam1995/dailybiblereading/releases)** page:
-
-| Platform | File |
+| Platform | How to Install |
 | :--- | :--- |
-| **Windows 10 / 11 (x64)** | `Daily-Bible-Reading-Setup-*-Windows.exe` |
-| **Mac (Apple Silicon — M1/M2/M3/M4)** | `Daily-Bible-Reading-*-Mac-arm64.dmg` |
-| **Mac (Intel)** | `Daily-Bible-Reading-*-Mac-x64.dmg` |
-| **Android (APK)** | `Daily-Bible-Reading-Android.apk` |
+| **iPhone / iPad (iOS — Free Instant App)** | Open **[bambam1995.github.io/dailybiblereading](https://bambam1995.github.io/dailybiblereading/)** in **Safari** → tap **Share** → **Add to Home Screen** |
+| **Windows 10 / 11 (x64)** | `Daily-Bible-Reading-Setup-*-Windows.exe` from **[Releases](https://github.com/bambam1995/dailybiblereading/releases)** |
+| **Mac (Apple Silicon — M1/M2/M3/M4)** | `Daily-Bible-Reading-*-Mac-arm64.dmg` from **[Releases](https://github.com/bambam1995/dailybiblereading/releases)** |
+| **Mac (Intel)** | `Daily-Bible-Reading-*-Mac-x64.dmg` from **[Releases](https://github.com/bambam1995/dailybiblereading/releases)** |
+| **Android (APK)** | `Daily-Bible-Reading-Android.apk` from **[Releases](https://github.com/bambam1995/dailybiblereading/releases)** |
 
 ---
 
@@ -32,9 +31,11 @@ Download the installer for your device from the **[Releases](https://github.com/
 - **All 66 Books Tracker**: Instant search & reference jump (`"John 3"`, `"Ps 23"`, `"1 John"`), filter tabs, tappable chapter grid drawer, per-chapter date read & note, and confirmed **Mark Entire Book Read** / **Reset Book** actions.
 - **Distraction-Free Reader**:
   - **5 Built-In Zero-Setup Translations**: `KJV`, `BSB` (Berean Standard Bible, 2023), `WEB` (World English Bible), `ASV` (American Standard Version), and `NET` (New English Translation) — ready to read immediately with no API keys or accounts.
+  - **Red Letter Edition**: Words of Jesus highlighted in crimson in `KJV`, `BSB`, and `WEB` (toggleable in the Reader font menu and Settings).
   - **Compare Mode**: Side-by-side Split View or Verse-by-Verse comparison between any two translations.
   - **Listen / Audio Mode**: Read-Aloud (TTS) with live verse highlighting, speed control (`0.75x–1.75x`), and Auto-Advance.
   - **Study Tools**: **Strong’s Hebrew & Greek Word Study & Lexicon** (inline clickable words in `KJV` & `ASV`, per-verse Word Study drawer in *every* translation), verse highlights, bookmarks, copy verse, **cross-references**, **Shareable Verse Card** PNG generator (with 3 calm themes), and personal reflections.
+- **Optional Google Sign-In Cloud Sync**: Keep reading progress, notes, highlights, and prayers synced across phone, tablet, and desktop via Firebase Auth + Cloud Firestore.
 - **Study Hub**: Zero-key full-Bible keyword search, **Strong’s Lexicon lookup** (by number like `G26`/`H7462` or English keyword), filterable Highlights & Bookmarks, Reflections journal, and a **Prayer Journal** (active & answered tracking).
 - **Family / Household Profiles**: Keep independent reading plans, progress, notes, highlights, and prayers for multiple readers on one app or self-hosted server.
 - **Backup & Restore**: Export and import progress anytime as **JSON** or **CSV**.

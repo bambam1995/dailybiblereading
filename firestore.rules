@@ -29,6 +29,7 @@ rules_version = '2';
 //           - fontFamily: string (optional, 'serif' | 'sans')
 //           - fontSize: string (optional, 'sm' | 'md' | 'lg' | 'xl')
 //           - strongsEnabled: bool (optional)
+//           - redLettersEnabled: bool (optional)
 //           - catchUp: map (optional):
 //               - mode: string (optional, 'none' | 'rebalance')
 //               - targetEndDate: string | null (optional, <= 32 chars)
@@ -160,6 +161,7 @@ service cloud.firestore {
           'fontFamily',
           'fontSize',
           'strongsEnabled',
+          'redLettersEnabled',
           'catchUp',
           'apiKeys'
         ])
@@ -173,6 +175,7 @@ service cloud.firestore {
         && (!('fontFamily' in prefs) || prefs.fontFamily in validFontFamilies)
         && (!('fontSize' in prefs) || prefs.fontSize in validFontSizes)
         && (!('strongsEnabled' in prefs) || prefs.strongsEnabled is bool)
+        && (!('redLettersEnabled' in prefs) || prefs.redLettersEnabled is bool)
         && (!('catchUp' in prefs) || isValidCatchUp(prefs.catchUp))
         && (!('apiKeys' in prefs) || isValidStrippedApiKeys(prefs.apiKeys));
     }

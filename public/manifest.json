@@ -1,18 +1,24 @@
 {
-  "name": "Daily Bible Reading & Tracker",
-  "short_name": "Daily Bible",
-  "description": "Calm, fast Daily Bible Reading tracker and reader with 9 translations, ESV Studio Audio, study journal, and family profiles.",
-  "start_url": "/",
+  "name": "Selah: Daily Bible Tracker",
+  "short_name": "Selah",
+  "description": "Calm, fast Daily Bible Reading tracker and reader with Red Letters, Strong's Concordance, study journal, and optional Google Sign-In cloud sync.",
+  "start_url": "./",
   "display": "standalone",
   "background_color": "#0b0f19",
   "theme_color": "#0b0f19",
   "orientation": "portrait-primary",
   "icons": [
     {
-      "src": "/icon.svg",
+      "src": "./apple-touch-icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icon.svg",
       "sizes": "any",
       "type": "image/svg+xml",
-      "purpose": "any maskable"
+      "purpose": "any"
     }
   ]
 }

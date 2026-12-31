@@ -636,6 +636,34 @@ export const Settings: React.FC<SettingsProps> = ({
               </select>
             </div>
           </div>
+
+          <button
+            type="button"
+            onClick={() =>
+              onUpdatePreferences({
+                redLettersEnabled: preferences.redLettersEnabled === false ? true : false,
+              })
+            }
+            className="w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0f172a] border border-slate-200 dark:border-slate-700 text-left hover:border-rose-500/40 transition-colors"
+          >
+            <div>
+              <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                Red Letters (Words of Jesus)
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                Highlight Christ’s words in crimson where supported
+              </div>
+            </div>
+            <span
+              className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold shrink-0 ${
+                preferences.redLettersEnabled !== false
+                  ? 'bg-rose-500/20 text-red-700 dark:text-rose-300 ring-1 ring-rose-500/35'
+                  : 'bg-slate-200 dark:bg-slate-700 text-slate-500 dark:text-slate-400'
+              }`}
+            >
+              {preferences.redLettersEnabled !== false ? 'On' : 'Off'}
+            </span>
+          </button>
         </section>
       </div>
 

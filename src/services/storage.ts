@@ -143,6 +143,7 @@ export function createDefaultPreferences(): AppPreferences {
     fontFamily: 'serif',
     fontSize: 'md',
     strongsEnabled: false,
+    redLettersEnabled: true,
     catchUp: { mode: 'none' },
     apiKeys: createDefaultApiKeys(),
   };
@@ -288,6 +289,7 @@ export function normalizeAppState(raw: unknown): AppState {
       fontFamily,
       fontSize,
       strongsEnabled: Boolean(rawPrefs.strongsEnabled),
+      redLettersEnabled: rawPrefs.redLettersEnabled !== false,
       catchUp,
       apiKeys: {
         esvApiKey: typeof rawKeys.esvApiKey === 'string' ? rawKeys.esvApiKey : '',

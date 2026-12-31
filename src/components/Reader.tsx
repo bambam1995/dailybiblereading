@@ -33,6 +33,7 @@ import { fetchChapter } from '../services/bibleApi';
 import { fetchStrongsChapter } from '../services/strongsApi';
 import type {
   AppPreferences,
+  BibleVerse,
   ChapterContent,
   ChapterProgress,
   FontSize,
@@ -289,13 +290,33 @@ export const Reader: React.FC<ReaderProps> = ({
   }, [primaryContent, secondaryContent]);
 
   const primaryVerseMap = useMemo(
-    () => new Map((primaryContent?.verses ?? []).map((v) => [v.verse, v.text])),
+    () => new Map((primaryContent?.verses ?? []).map((v) => [v.verse, v])),
     [primaryContent]
   );
   const secondaryVerseMap = useMemo(
-    () => new Map((secondaryContent?.verses ?? []).map((v) => [v.verse, v.text])),
+    () => new Map((secondaryContent?.verses ?? []).map((v) => [v.verse, v])),
     [secondaryContent]
   );
+
+  const redLettersOn = preferences.redLettersEnabled !== false;
+
+  const renderVerseSpans = (v: BibleVerse) => {
+    if (redLettersOn && v.segments && v.segments.length > 0) {
+      return (
+        <span>
+          {v.segments.map((seg, i) => (
+            <span
+              key={i}
+              className={seg.wordsOfJesus ? 'text-red-700 dark:text-rose-400' : undefined}
+            >
+              {seg.text}
+            </span>
+          ))}
+        </span>
+      );
+    }
+    return <span>{v.text}</span>;
+  };
 
   const handleCopyVerse = (verseNum: number, text: string, tr: TranslationCode) => {
     const formatted = `${book.name} ${chapter}:${verseNum} (${tr})\n"${text}"`;
@@ -463,10 +484,14 @@ export const Reader: React.FC<ReaderProps> = ({
                       ? strongsVerseMap.get(v.verse)
                       : undefined;
                   if (!inlineTokens || inlineTokens.length === 0) {
-                    return <span>{v.text}</span>;
+                    return renderVerseSpans(v);
                   }
+                  const allJesusWords =
+                    redLettersOn &&
+                    Boolean(v.segments && v.segments.length > 0) &&
+                    v.segments!.every((s) => s.wordsOfJesus);
                   return (
-                    <span>
+                    <span className={allJesusWords ? 'text-red-700 dark:text-rose-400' : undefined}>
                       {inlineTokens.map((tok, idx) => {
                         if (!tok.isWord || tok.strongs.length === 0) {
                           return <React.Fragment key={idx}>{tok.text}</React.Fragment>;
@@ -812,6 +837,32 @@ export const Reader: React.FC<ReaderProps> = ({
                         ))}
                       </div>
                     </div>
+
+                    <div className="pt-2 border-t border-slate-200/80 dark:border-slate-700/70">
+                      <button
+                        type="button"
+                        onClick={() => onUpdatePreferences({ redLettersEnabled: !redLettersOn })}
+                        className="w-full flex items-center justify-between gap-2 py-1 text-left"
+                      >
+                        <div>
+                          <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                            Red Letters
+                          </div>
+                          <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                            Words of Jesus in red
+                          </div>
+                        </div>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold transition-colors ${
+                            redLettersOn
+                              ? 'bg-rose-500/20 text-red-700 dark:text-rose-300 ring-1 ring-rose-500/35'
+                              : 'bg-slate-200 dark:bg-slate-700 text-slate-500 dark:text-slate-400'
+                          }`}
+                        >
+                          {redLettersOn ? 'On' : 'Off'}
+                        </span>
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>
@@ -1053,8 +1104,8 @@ export const Reader: React.FC<ReaderProps> = ({
                 {primaryContent && primaryContent.verses.length === 0 && renderFallbackState(primaryContent)}
                 {secondaryContent && secondaryContent.verses.length === 0 && renderFallbackState(secondaryContent)}
                 {mergedVerseNumbers.map((verseNum) => {
-                  const pText = primaryVerseMap.get(verseNum);
-                  const sText = secondaryVerseMap.get(verseNum);
+                  const pVerse = primaryVerseMap.get(verseNum);
+                  const sVerse = secondaryVerseMap.get(verseNum);
                   return (
                     <div
                       key={verseNum}
@@ -1064,20 +1115,20 @@ export const Reader: React.FC<ReaderProps> = ({
                       <div className="text-xs font-bold text-slate-400 tabular-nums">
                         Verse {verseNum}
                       </div>
-                      {pText && (
+                      {pVerse && (
                         <div className={`${fontClass} ${sizeClass} text-slate-800 dark:text-slate-100`}>
                           <span className="inline-block font-sans text-[10px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 mr-2 align-middle">
                             {preferences.translation}
                           </span>
-                          {pText}
+                          {renderVerseSpans(pVerse)}
                         </div>
                       )}
-                      {sText && (
+                      {sVerse && (
                         <div className={`${fontClass} ${sizeClass} text-slate-600 dark:text-slate-300 pt-2 border-t border-slate-200/60 dark:border-slate-700/50`}>
                           <span className="inline-block font-sans text-[10px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-700 dark:text-sky-300 mr-2 align-middle">
                             {preferences.compareTranslation}
                           </span>
-                          {sText}
+                          {renderVerseSpans(sVerse)}
                         </div>
                       )}
                     </div>

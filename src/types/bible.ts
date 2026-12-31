@@ -124,6 +124,7 @@ export interface AppPreferences {
   fontFamily: FontFamily;
   fontSize: FontSize;
   strongsEnabled?: boolean;
+  redLettersEnabled?: boolean;
   catchUp: CatchUpConfig;
   apiKeys: ApiKeyConfig;
 }
@@ -141,9 +142,15 @@ export interface AppState {
   };
 }
 
+export interface VerseSegment {
+  text: string;
+  wordsOfJesus?: boolean;
+}
+
 export interface BibleVerse {
   verse: number;
   text: string;
+  segments?: VerseSegment[];
 }
 
 export interface ChapterContent {
