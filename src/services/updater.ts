@@ -1,6 +1,6 @@
 import type { DesktopUpdateState } from '../vite-env';
 
-export const APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.7';
+export const APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.8';
 export const GITHUB_REPO_OWNER = 'bambam1995';
 export const GITHUB_REPO_NAME = 'dailybiblereading';
 export const RELEASES_PAGE_URL = `https://github.com/${GITHUB_REPO_OWNER}/${GITHUB_REPO_NAME}/releases/latest`;
