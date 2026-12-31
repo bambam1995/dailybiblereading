@@ -1,6 +1,15 @@
-const { app, BrowserWindow, shell, Menu } = require('electron');
+const { app, BrowserWindow, shell, Menu, dialog } = require('electron');
+const fs = require('fs');
 const path = require('path');
-const { startServer } = require('../server');
+
+function logError(label, err) {
+  try {
+    const logPath = path.join(app.getPath('userData'), 'startup-error.log');
+    fs.mkdirSync(path.dirname(logPath), { recursive: true });
+    const msg = `[${new Date().toISOString()}] ${label}: ${err?.stack || err}\n`;
+    fs.appendFileSync(logPath, msg, 'utf8');
+  } catch (_) {}
+}
 
 // Single-instance lock so launching again focuses the open window
 const gotTheLock = app.requestSingleInstanceLock();
@@ -22,11 +31,19 @@ function createWindow(url) {
     icon: path.join(__dirname, '..', 'build', 'icon.png'),
     title: 'Daily Bible Reading',
     autoHideMenuBar: false,
+    show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
     },
+  });
+
+  mainWindow.once('ready-to-show', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.show();
+      mainWindow.focus();
+    }
   });
 
   // Open external links in default browser
@@ -127,17 +144,32 @@ app.on('second-instance', () => {
 });
 
 app.whenReady().then(async () => {
-  setupAppMenu();
-  const dataDir = path.join(app.getPath('userData'), 'data');
-  const started = await startServer({
-    host: '127.0.0.1',
-    port: 0,
-    dataDir,
-    silent: true,
-  });
-  httpServer = started.server;
-  serverUrl = started.url;
-  createWindow(serverUrl);
+  try {
+    const dataDir = path.join(app.getPath('userData'), 'data');
+    fs.mkdirSync(dataDir, { recursive: true });
+    process.env.DBR_DATA_DIR = dataDir;
+
+    // Require server.js ONLY after DBR_DATA_DIR is set outside app.asar
+    const { startServer } = require('../server');
+
+    setupAppMenu();
+    const started = await startServer({
+      host: '127.0.0.1',
+      port: 0,
+      dataDir,
+      silent: true,
+    });
+    httpServer = started.server;
+    serverUrl = started.url;
+    createWindow(serverUrl);
+  } catch (err) {
+    logError('Startup failed', err);
+    dialog.showErrorBox(
+      'Daily Bible Reading Failed to Start',
+      `An error occurred while starting the app:\n\n${err?.message || err}\n\nDetails were saved to startup-error.log in your app data folder.`
+    );
+    app.quit();
+  }
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0 && serverUrl) {

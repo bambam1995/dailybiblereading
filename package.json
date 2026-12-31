@@ -1,6 +1,6 @@
 {
   "name": "daily-bible-reading",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Daily Bible Reading & Tracker — calm, fast scripture tracker and reader with 9 translations, audio, study journal, and family profiles",
   "author": "Daily Bible Reading",
   "main": "electron/main.js",
@@ -76,7 +76,9 @@
     },
     "nsis": {
       "oneClick": false,
+      "perMachine": false,
       "allowToChangeInstallationDirectory": true,
+      "deleteAppDataOnUninstall": false,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "shortcutName": "Daily Bible Reading"

@@ -1,4 +1,6 @@
-require('dotenv').config();
+try {
+  require('dotenv').config();
+} catch (_) {}
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -24,8 +26,6 @@ function setDataDir(dir) {
   BACKUP_FILE = path.join(DATA_DIR, 'daily-bible-reading.backup.json');
   fs.mkdirSync(DATA_DIR, { recursive: true });
 }
-
-fs.mkdirSync(DATA_DIR, { recursive: true });
 
 const BOOK_NAMES = {
   GEN: 'Genesis',
@@ -980,6 +980,8 @@ if (fs.existsSync(distDir)) {
 function startServer(options = {}) {
   if (options.dataDir) {
     setDataDir(options.dataDir);
+  } else {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
   }
   const listenPort = options.port !== undefined ? Number(options.port) : PORT;
   const listenHost = options.host || '0.0.0.0';
