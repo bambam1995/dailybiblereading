@@ -1,4 +1,4 @@
-name: Build Android APK
+name: Build Android (APK & Play Store AAB)
 
 on:
   workflow_dispatch:
@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   build-android:
-    name: Build Standalone Android (.apk)
+    name: Build Android (.apk & .aab)
     runs-on: ubuntu-latest
 
     steps:
@@ -36,7 +36,7 @@ jobs:
           npm run build
           npx cap sync android
 
-      - name: Build Android APK (Release-signed if keystore secret is configured)
+      - name: Build Android APK & Play Store AAB
         working-directory: android
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -46,16 +46,25 @@ jobs:
         run: |
           chmod +x gradlew
           if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
-            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > /tmp/dbr-release.keystore
-            export ANDROID_KEYSTORE_PATH=/tmp/dbr-release.keystore
-            ./gradlew assembleRelease
-            rm -f /tmp/dbr-release.keystore
+            trap 'rm -f /tmp/selah-release.keystore' EXIT
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > /tmp/selah-release.keystore
+            export ANDROID_KEYSTORE_PATH=/tmp/selah-release.keystore
+            ./gradlew assembleRelease bundleRelease
             cp app/build/outputs/apk/release/app-release.apk ../Daily-Bible-Reading-Android.apk
+            cp app/build/outputs/bundle/release/app-release.aab ../Selah-Daily-Bible-Tracker-PlayStore.aab
           else
-            echo "::warning::ANDROID_KEYSTORE_BASE64 secret not set; building debug APK."
+            echo "::warning::ANDROID_KEYSTORE_BASE64 secret not set; building debug APK only (signed .aab requires keystore secrets)."
             ./gradlew assembleDebug
             cp app/build/outputs/apk/debug/app-debug.apk ../Daily-Bible-Reading-Android.apk
           fi
+
+      - name: Upload Play Store AAB Artifact
+        if: hashFiles('Selah-Daily-Bible-Tracker-PlayStore.aab') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: Selah-PlayStore-AAB
+          path: Selah-Daily-Bible-Tracker-PlayStore.aab
+          retention-days: 30
 
       - name: Upload Android APK Artifact
         uses: actions/upload-artifact@v4

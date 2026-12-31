@@ -1,6 +1,6 @@
 {
-  "appId": "com.dailybiblereading.app",
-  "appName": "Daily Bible Reading",
+  "appId": "com.selahbible.tracker",
+  "appName": "Selah: Daily Bible Tracker",
   "webDir": "dist",
   "server": {
     "androidScheme": "https"

@@ -1,4 +1,4 @@
-package com.dailybiblereading.app;
+package com.selahbible.tracker;
 
 import com.getcapacitor.BridgeActivity;
 

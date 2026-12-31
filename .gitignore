@@ -8,6 +8,8 @@ node_modules/
 *.zip
 *.keystore
 *.jks
+*.p12
+.keystore/
 deploy_to_pi.*
 create_pi_bundle.bat
 setup-pi.sh
