@@ -16,11 +16,15 @@ import {
 import type {
   AppPreferences,
   AppState,
+  FamilyGroup,
+  FamilyMemberProgress,
+  FamilyPrayerItem,
   FontSize,
   ProfileColor,
   ProfileSummary,
   TranslationMeta,
 } from '../types/bible';
+import { FamilyCard } from './FamilyCard';
 import { getJan1OfYear, toLocalDateString } from '../utils/dateStats';
 import { READING_PLANS } from '../utils/readingPlans';
 import {
@@ -57,6 +61,19 @@ interface SettingsProps {
   onGoogleSignOut: () => void;
   onSyncCloudNow: () => void;
   onDeleteCloudData: () => void;
+  familyGroup: FamilyGroup | null;
+  familyMembers: FamilyMemberProgress[];
+  familyPrayers: FamilyPrayerItem[];
+  familyBusy: boolean;
+  onCreateFamily: (familyName: string, displayName: string, color: ProfileColor) => void;
+  onJoinFamily: (code: string, displayName: string, color: ProfileColor) => void;
+  onUpdateMyFamilyProfile: (displayName: string, color: ProfileColor) => void;
+  onRegenerateFamilyCode: () => void;
+  onRemoveFamilyMember: (targetUid: string) => void;
+  onLeaveFamily: () => void;
+  onDeleteFamily: () => void;
+  onCopyFamilyInvite: (code: string) => void;
+  onShareFamilyInvite: (familyName: string, code: string) => void;
 }
 
 interface NetworkInfo {
@@ -91,6 +108,19 @@ export const Settings: React.FC<SettingsProps> = ({
   onGoogleSignOut,
   onSyncCloudNow,
   onDeleteCloudData,
+  familyGroup,
+  familyMembers,
+  familyPrayers,
+  familyBusy,
+  onCreateFamily,
+  onJoinFamily,
+  onUpdateMyFamilyProfile,
+  onRegenerateFamilyCode,
+  onRemoveFamilyMember,
+  onLeaveFamily,
+  onDeleteFamily,
+  onCopyFamilyInvite,
+  onShareFamilyInvite,
 }) => {
   const { preferences } = state;
   const activeProfile = profiles.find((p) => p.id === activeProfileId);
@@ -303,16 +333,35 @@ export const Settings: React.FC<SettingsProps> = ({
         )}
       </section>
 
-      {/* Household Profiles Management */}
+      {/* Cloud Family Group (Invite Codes) */}
+      <FamilyCard
+        variant="settings"
+        cloudUser={cloudUser}
+        familyGroup={familyGroup}
+        familyMembers={familyMembers}
+        familyPrayers={familyPrayers}
+        busy={familyBusy}
+        onCreateFamily={onCreateFamily}
+        onJoinFamily={onJoinFamily}
+        onUpdateMyProfile={onUpdateMyFamilyProfile}
+        onRegenerateCode={onRegenerateFamilyCode}
+        onRemoveMember={onRemoveFamilyMember}
+        onLeaveFamily={onLeaveFamily}
+        onDeleteFamily={onDeleteFamily}
+        onCopyInvite={onCopyFamilyInvite}
+        onShareInvite={onShareFamilyInvite}
+      />
+
+      {/* Local Device Profiles Management */}
       <section className="rounded-2xl bg-white dark:bg-[#1e293b] border border-slate-200 dark:border-slate-700/70 p-5 sm:p-6 space-y-4 shadow-sm">
         <div className="flex items-start gap-2.5">
           <Users className="w-5 h-5 text-emerald-500 mt-0.5" />
           <div>
             <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-              Family Profiles
+              Local Device Profiles
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Each profile keeps its own reading plan, progress, notes, highlights, prayers, and preferred translation on the Raspberry Pi 5.
+              Switch between separate reading plans, progress, notes, highlights, and prayers stored on this device.
             </p>
           </div>
         </div>

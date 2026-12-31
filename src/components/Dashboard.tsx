@@ -15,10 +15,15 @@ import { formatReferenceRange, getBookById, parseChapterKey } from '../data/bibl
 import type {
   AppPreferences,
   ChapterProgress,
+  FamilyGroup,
+  FamilyMemberProgress,
+  FamilyPrayerItem,
   ProfileColor,
   ProfileSummary,
   VerseAnnotation,
 } from '../types/bible';
+import type { CloudUser } from '../services/cloudSync';
+import { FamilyCard } from './FamilyCard';
 import type { CompletionStats, StreakStats, YearlyStats } from '../utils/dateStats';
 import {
   calculateShiftedStartDate,
@@ -55,6 +60,13 @@ interface DashboardProps {
   onOpenVerseCard: (target: VerseCardTarget) => void;
   onToggleTheme: () => void;
   onNotify: (msg: string) => void;
+  cloudUser?: CloudUser | null;
+  familyGroup?: FamilyGroup | null;
+  familyMembers?: FamilyMemberProgress[];
+  familyPrayers?: FamilyPrayerItem[];
+  onOpenSettings?: () => void;
+  onOpenFamilyPrayers?: () => void;
+  onCopyFamilyInvite?: (code: string) => void;
 }
 
 const STARTER_PASSAGES = [
@@ -86,6 +98,13 @@ export const Dashboard: React.FC<DashboardProps> = ({
   onOpenVerseCard,
   onToggleTheme,
   onNotify,
+  cloudUser = null,
+  familyGroup = null,
+  familyMembers = [],
+  familyPrayers = [],
+  onOpenSettings,
+  onOpenFamilyPrayers,
+  onCopyFamilyInvite,
 }) => {
   const [showCatchUpModal, setShowCatchUpModal] = useState(false);
 
@@ -341,6 +360,20 @@ export const Dashboard: React.FC<DashboardProps> = ({
         pace={pace}
         onChangeStartDate={onChangeStartDate}
       />
+
+      {/* Live Cloud Family Progress Board */}
+      {familyGroup && cloudUser && (
+        <FamilyCard
+          variant="dashboard"
+          cloudUser={cloudUser}
+          familyGroup={familyGroup}
+          familyMembers={familyMembers}
+          familyPrayers={familyPrayers}
+          onOpenSettings={onOpenSettings}
+          onOpenFamilyPrayers={onOpenFamilyPrayers}
+          onCopyInvite={onCopyFamilyInvite}
+        />
+      )}
 
       {/* Verse of the Day + Reading Consistency Heatmap */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 md:gap-5">

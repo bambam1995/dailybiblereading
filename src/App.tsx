@@ -30,6 +30,10 @@ import type {
   AppState,
   AppView,
   ChapterProgress,
+  FamilyGroup,
+  FamilyMemberProgress,
+  FamilyPrayerItem,
+  FamilyProgressSnapshot,
   HighlightColor,
   PrayerItem,
   ProfileColor,
@@ -63,6 +67,25 @@ import {
   type CloudSyncStatus,
   type CloudUser,
 } from './services/cloudSync';
+import {
+  addFamilyPrayer,
+  cancelPendingFamilyProgressSync,
+  createFamilyGroup,
+  deleteFamilyGroup,
+  deleteFamilyPrayer,
+  joinFamilyByCode,
+  leaveFamilyGroup,
+  regenerateFamilyInviteCode,
+  removeFamilyMember,
+  scheduleFamilyProgressSync,
+  subscribeFamilyGroup,
+  subscribeFamilyMembers,
+  subscribeFamilyPrayers,
+  subscribeUserFamilyId,
+  toggleFamilyPrayerAnswered,
+  toggleFamilyPrayerPrayed,
+  updateMyFamilyProfile,
+} from './services/familySync';
 import type { DesktopUpdateState } from './vite-env';
 
 export function App() {
@@ -77,6 +100,11 @@ export function App() {
     query: string;
     nonce: number;
   } | null>(null);
+  const [pendingStudyTab, setPendingStudyTab] = useState<{
+    tab: 'search' | 'strongs' | 'highlights' | 'notes' | 'prayers';
+    prayerScope?: 'personal' | 'family';
+    nonce: number;
+  } | null>(null);
   const [verseCardTarget, setVerseCardTarget] = useState<VerseCardTarget | null>(null);
   const [updateState, setUpdateState] = useState<DesktopUpdateState>(() =>
     createInitialUpdateState()
@@ -86,10 +114,16 @@ export function App() {
   const [cloudUser, setCloudUser] = useState<CloudUser | null>(null);
   const [cloudSyncStatus, setCloudSyncStatus] = useState<CloudSyncStatus>('idle');
   const [cloudBusy, setCloudBusy] = useState(false);
+  const [familyId, setFamilyId] = useState<string | null>(null);
+  const [familyGroup, setFamilyGroup] = useState<FamilyGroup | null>(null);
+  const [familyMembers, setFamilyMembers] = useState<FamilyMemberProgress[]>([]);
+  const [familyPrayers, setFamilyPrayers] = useState<FamilyPrayerItem[]>([]);
+  const [familyBusy, setFamilyBusy] = useState(false);
 
   const stateRef = useRef<AppState>(state);
   const activeProfileIdRef = useRef<string>(activeProfileId);
   const lastCloudUpdatedAtRef = useRef<string | null>(null);
+  const lastPublishedFamilySigRef = useRef<string>('');
 
   useEffect(() => {
     stateRef.current = state;
@@ -278,9 +312,49 @@ export function App() {
       if (!user) {
         setCloudSyncStatus('idle');
         lastCloudUpdatedAtRef.current = null;
+        cancelPendingFamilyProgressSync();
+        setFamilyId(null);
+        setFamilyGroup(null);
+        setFamilyMembers([]);
+        setFamilyPrayers([]);
+        lastPublishedFamilySigRef.current = '';
       }
     });
   }, []);
+
+  // Subscribe to user's Cloud Family Group link & real-time family updates
+  useEffect(() => {
+    if (!cloudUser) return undefined;
+    return subscribeUserFamilyId(cloudUser.uid, (nextId) => {
+      setFamilyId(nextId);
+      if (!nextId) {
+        setFamilyGroup(null);
+        setFamilyMembers([]);
+        setFamilyPrayers([]);
+        lastPublishedFamilySigRef.current = '';
+      }
+    });
+  }, [cloudUser]);
+
+  useEffect(() => {
+    if (!cloudUser || !familyId) return undefined;
+    const unsubGroup = subscribeFamilyGroup(familyId, cloudUser.uid, (group) => {
+      setFamilyGroup(group);
+      if (!group) {
+        setFamilyId(null);
+        setFamilyMembers([]);
+        setFamilyPrayers([]);
+        lastPublishedFamilySigRef.current = '';
+      }
+    });
+    const unsubMembers = subscribeFamilyMembers(familyId, setFamilyMembers);
+    const unsubPrayers = subscribeFamilyPrayers(familyId, setFamilyPrayers);
+    return () => {
+      unsubGroup();
+      unsubMembers();
+      unsubPrayers();
+    };
+  }, [cloudUser, familyId]);
 
   useEffect(() => {
     if (!cloudUser) return undefined;
@@ -839,6 +913,311 @@ export function App() {
 
   const readerChapterKey = chapterKey(state.lastOpened.bookId, state.lastOpened.chapter);
 
+  // Build current user's live Family Progress snapshot (no private notes/highlights included)
+  const myFamilyProgress = useMemo<FamilyProgressSnapshot>(() => {
+    const todayDone = todayAssignment.chapters.filter((r) => Boolean(state.chapters[r.key]?.completed)).length;
+    const todayTotal = todayAssignment.chapters.length;
+    const lastBook = getBookById(state.lastOpened.bookId);
+    const currentPassage = lastBook ? `${lastBook.shortName} ${state.lastOpened.chapter}` : '';
+    const latestDate = Object.values(state.chapters)
+      .map((c) => c.dateRead || '')
+      .filter(Boolean)
+      .sort()
+      .pop();
+    return {
+      chaptersRead: completion.totalRead,
+      percentComplete: Math.round(completion.percentComplete * 10) / 10,
+      streak: streak.currentStreak,
+      todayDone,
+      todayTotal,
+      plan: state.preferences.plan,
+      currentPassage,
+      lastReadDate: latestDate || '',
+    };
+  }, [
+    todayAssignment.chapters,
+    state.chapters,
+    state.lastOpened.bookId,
+    state.lastOpened.chapter,
+    state.preferences.plan,
+    completion.totalRead,
+    completion.percentComplete,
+    streak.currentStreak,
+  ]);
+
+  const myFamilyMember = useMemo(
+    () => (cloudUser ? familyMembers.find((m) => m.uid === cloudUser.uid) ?? null : null),
+    [cloudUser, familyMembers]
+  );
+
+  // Auto-publish reading progress changes to active Family Group (1.5s debounce)
+  useEffect(() => {
+    if (!cloudUser || !familyGroup || !myFamilyMember) return;
+    const sig = JSON.stringify({
+      fid: familyGroup.id,
+      r: myFamilyProgress.chaptersRead,
+      p: myFamilyProgress.percentComplete,
+      s: myFamilyProgress.streak,
+      td: myFamilyProgress.todayDone,
+      tt: myFamilyProgress.todayTotal,
+      pl: myFamilyProgress.plan,
+      cp: myFamilyProgress.currentPassage,
+      ld: myFamilyProgress.lastReadDate,
+    });
+    const remoteSig = JSON.stringify({
+      fid: familyGroup.id,
+      r: myFamilyMember.chaptersRead,
+      p: Math.round((myFamilyMember.percentComplete || 0) * 10) / 10,
+      s: myFamilyMember.streak,
+      td: myFamilyMember.todayDone,
+      tt: myFamilyMember.todayTotal,
+      pl: myFamilyMember.plan,
+      cp: myFamilyMember.currentPassage || '',
+      ld: myFamilyMember.lastReadDate || '',
+    });
+    if (sig === lastPublishedFamilySigRef.current || sig === remoteSig) {
+      lastPublishedFamilySigRef.current = sig;
+      return;
+    }
+    lastPublishedFamilySigRef.current = sig;
+    scheduleFamilyProgressSync(familyGroup.id, cloudUser.uid, myFamilyMember, myFamilyProgress);
+  }, [cloudUser, familyGroup, myFamilyMember, myFamilyProgress]);
+
+  const handleCopyFamilyInvite = useCallback(
+    async (code: string) => {
+      try {
+        await navigator.clipboard.writeText(code);
+        notify(`Copied invite code ${code}`);
+      } catch {
+        notify(`Invite code: ${code}`);
+      }
+    },
+    [notify]
+  );
+
+  const handleShareFamilyInvite = useCallback(
+    async (familyName: string, code: string) => {
+      const text = `Join my "${familyName}" group on Selah: Daily Bible Tracker!\n\nSign in with Google in Settings → Family Group and enter invite code: ${code}`;
+      try {
+        if (navigator.share) {
+          await navigator.share({ title: `Join ${familyName} on Selah`, text });
+          return;
+        }
+      } catch {
+        // User canceled share sheet or share unavailable; fall back to clipboard
+      }
+      try {
+        await navigator.clipboard.writeText(text);
+        notify('Copied family invite message!');
+      } catch {
+        notify(`Invite code: ${code}`);
+      }
+    },
+    [notify]
+  );
+
+  const handleCreateFamily = useCallback(
+    async (familyName: string, displayName: string, color: ProfileColor) => {
+      if (!cloudUser) return;
+      setFamilyBusy(true);
+      try {
+        const res = await createFamilyGroup(
+          cloudUser.uid,
+          familyName,
+          displayName,
+          color,
+          cloudUser.photoURL,
+          myFamilyProgress
+        );
+        setFamilyId(res.family.id);
+        setFamilyGroup(res.family);
+        setFamilyMembers([res.member]);
+        notify(`Created "${res.family.name}" — code ${res.family.inviteCode}`);
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Could not create family group.');
+      } finally {
+        setFamilyBusy(false);
+      }
+    },
+    [cloudUser, myFamilyProgress, notify]
+  );
+
+  const handleJoinFamily = useCallback(
+    async (code: string, displayName: string, color: ProfileColor) => {
+      if (!cloudUser) return;
+      setFamilyBusy(true);
+      try {
+        const res = await joinFamilyByCode(
+          cloudUser.uid,
+          code,
+          displayName,
+          color,
+          cloudUser.photoURL,
+          myFamilyProgress
+        );
+        setFamilyId(res.familyId);
+        notify(`Joined "${res.familyName}"!`);
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Could not join family group.');
+      } finally {
+        setFamilyBusy(false);
+      }
+    },
+    [cloudUser, myFamilyProgress, notify]
+  );
+
+  const handleUpdateMyFamilyProfile = useCallback(
+    async (displayName: string, color: ProfileColor) => {
+      if (!cloudUser || !familyGroup) return;
+      setFamilyBusy(true);
+      try {
+        await updateMyFamilyProfile(familyGroup.id, cloudUser.uid, displayName, color);
+        notify('Family profile updated.');
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Could not update family profile.');
+      } finally {
+        setFamilyBusy(false);
+      }
+    },
+    [cloudUser, familyGroup, notify]
+  );
+
+  const handleRegenerateFamilyCode = useCallback(async () => {
+    if (!cloudUser || !familyGroup) return;
+    setFamilyBusy(true);
+    try {
+      const nextCode = await regenerateFamilyInviteCode(
+        familyGroup.id,
+        cloudUser.uid,
+        familyGroup.inviteCode,
+        familyGroup.name
+      );
+      notify(`New invite code: ${nextCode}`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not regenerate invite code.');
+    } finally {
+      setFamilyBusy(false);
+    }
+  }, [cloudUser, familyGroup, notify]);
+
+  const handleRemoveFamilyMember = useCallback(
+    async (targetUid: string) => {
+      if (!familyGroup) return;
+      setFamilyBusy(true);
+      try {
+        await removeFamilyMember(familyGroup.id, targetUid);
+        notify('Removed member from family group.');
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Could not remove member.');
+      } finally {
+        setFamilyBusy(false);
+      }
+    },
+    [familyGroup, notify]
+  );
+
+  const handleLeaveFamily = useCallback(async () => {
+    if (!cloudUser || !familyGroup) return;
+    setFamilyBusy(true);
+    try {
+      await leaveFamilyGroup(familyGroup.id, cloudUser.uid);
+      setFamilyId(null);
+      setFamilyGroup(null);
+      setFamilyMembers([]);
+      setFamilyPrayers([]);
+      lastPublishedFamilySigRef.current = '';
+      notify('Left family group. Your personal progress is safe.');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not leave family group.');
+    } finally {
+      setFamilyBusy(false);
+    }
+  }, [cloudUser, familyGroup, notify]);
+
+  const handleDeleteFamily = useCallback(async () => {
+    if (!cloudUser || !familyGroup) return;
+    setFamilyBusy(true);
+    try {
+      await deleteFamilyGroup(
+        familyGroup.id,
+        cloudUser.uid,
+        familyGroup.inviteCode,
+        familyGroup.memberUids
+      );
+      setFamilyId(null);
+      setFamilyGroup(null);
+      setFamilyMembers([]);
+      setFamilyPrayers([]);
+      lastPublishedFamilySigRef.current = '';
+      notify('Deleted family group. Everyone’s personal progress stays safe.');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not delete family group.');
+    } finally {
+      setFamilyBusy(false);
+    }
+  }, [cloudUser, familyGroup, notify]);
+
+  const handleAddFamilyPrayer = useCallback(
+    async (prayer: { title: string; body: string }) => {
+      if (!cloudUser || !familyGroup) return;
+      try {
+        await addFamilyPrayer(
+          familyGroup.id,
+          cloudUser.uid,
+          myFamilyMember?.displayName || cloudUser.displayName || 'Member',
+          myFamilyMember?.color || 'emerald',
+          prayer
+        );
+        notify('Shared prayer with family!');
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Could not share prayer.');
+      }
+    },
+    [cloudUser, familyGroup, myFamilyMember, notify]
+  );
+
+  const handleToggleFamilyPrayerAnswered = useCallback(
+    async (prayer: FamilyPrayerItem) => {
+      if (!familyGroup) return;
+      try {
+        await toggleFamilyPrayerAnswered(familyGroup.id, prayer);
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Could not update prayer.');
+      }
+    },
+    [familyGroup, notify]
+  );
+
+  const handleToggleFamilyPrayerPrayed = useCallback(
+    async (prayer: FamilyPrayerItem) => {
+      if (!cloudUser || !familyGroup) return;
+      try {
+        await toggleFamilyPrayerPrayed(familyGroup.id, prayer, cloudUser.uid);
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Could not update prayed status.');
+      }
+    },
+    [cloudUser, familyGroup, notify]
+  );
+
+  const handleDeleteFamilyPrayer = useCallback(
+    async (prayerId: string) => {
+      if (!familyGroup) return;
+      try {
+        await deleteFamilyPrayer(familyGroup.id, prayerId);
+        notify('Shared prayer removed.');
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Could not delete shared prayer.');
+      }
+    },
+    [familyGroup, notify]
+  );
+
+  const handleOpenFamilyPrayers = useCallback(() => {
+    setPendingStudyTab({ tab: 'prayers', prayerScope: 'family', nonce: Date.now() });
+    setActiveView('study');
+  }, []);
+
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-[#0b0f19] text-slate-900 dark:text-slate-100 transition-colors pt-safe">
       <Navigation
@@ -929,6 +1308,13 @@ export function App() {
             onOpenVerseCard={setVerseCardTarget}
             onToggleTheme={toggleTheme}
             onNotify={notify}
+            cloudUser={cloudUser}
+            familyGroup={familyGroup}
+            familyMembers={familyMembers}
+            familyPrayers={familyPrayers}
+            onOpenSettings={() => setActiveView('settings')}
+            onOpenFamilyPrayers={handleOpenFamilyPrayers}
+            onCopyFamilyInvite={handleCopyFamilyInvite}
           />
         )}
 
@@ -987,6 +1373,15 @@ export function App() {
             onTogglePrayerAnswered={handleTogglePrayerAnswered}
             onDeletePrayer={handleDeletePrayer}
             onNotify={notify}
+            cloudUser={cloudUser}
+            familyGroup={familyGroup}
+            familyMembers={familyMembers}
+            familyPrayers={familyPrayers}
+            initialStudyTab={pendingStudyTab}
+            onAddFamilyPrayer={handleAddFamilyPrayer}
+            onToggleFamilyPrayerAnswered={handleToggleFamilyPrayerAnswered}
+            onToggleFamilyPrayerPrayed={handleToggleFamilyPrayerPrayed}
+            onDeleteFamilyPrayer={handleDeleteFamilyPrayer}
           />
         )}
 
@@ -1015,6 +1410,19 @@ export function App() {
             onGoogleSignOut={handleGoogleSignOut}
             onSyncCloudNow={handleSyncCloudNow}
             onDeleteCloudData={handleDeleteCloudData}
+            familyGroup={familyGroup}
+            familyMembers={familyMembers}
+            familyPrayers={familyPrayers}
+            familyBusy={familyBusy}
+            onCreateFamily={handleCreateFamily}
+            onJoinFamily={handleJoinFamily}
+            onUpdateMyFamilyProfile={handleUpdateMyFamilyProfile}
+            onRegenerateFamilyCode={handleRegenerateFamilyCode}
+            onRemoveFamilyMember={handleRemoveFamilyMember}
+            onLeaveFamily={handleLeaveFamily}
+            onDeleteFamily={handleDeleteFamily}
+            onCopyFamilyInvite={handleCopyFamilyInvite}
+            onShareFamilyInvite={handleShareFamilyInvite}
           />
         )}
       </div>

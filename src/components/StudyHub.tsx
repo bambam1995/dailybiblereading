@@ -20,9 +20,13 @@ import {
 import { getBookById, parseChapterKey } from '../data/bibleBooks';
 import { searchScripture } from '../services/bibleApi';
 import { lookupStrongs } from '../services/strongsApi';
+import type { CloudUser } from '../services/cloudSync';
 import type {
   AppPreferences,
   ChapterProgress,
+  FamilyGroup,
+  FamilyMemberProgress,
+  FamilyPrayerItem,
   HighlightColor,
   PrayerItem,
   SearchHit,
@@ -31,6 +35,7 @@ import type {
   TranslationMeta,
   VerseAnnotation,
 } from '../types/bible';
+import { PROFILE_COLOR_STYLES } from './ProfileSwitcher';
 
 type StudyTab = 'search' | 'strongs' | 'highlights' | 'notes' | 'prayers';
 
@@ -57,6 +62,15 @@ interface StudyHubProps {
   onTogglePrayerAnswered: (id: string) => void;
   onDeletePrayer: (id: string) => void;
   onNotify: (msg: string) => void;
+  cloudUser?: CloudUser | null;
+  familyGroup?: FamilyGroup | null;
+  familyMembers?: FamilyMemberProgress[];
+  familyPrayers?: FamilyPrayerItem[];
+  initialStudyTab?: { tab: StudyTab; prayerScope?: 'personal' | 'family'; nonce: number } | null;
+  onAddFamilyPrayer?: (prayer: { title: string; body: string }) => void;
+  onToggleFamilyPrayerAnswered?: (prayer: FamilyPrayerItem) => void;
+  onToggleFamilyPrayerPrayed?: (prayer: FamilyPrayerItem) => void;
+  onDeleteFamilyPrayer?: (prayerId: string) => void;
 }
 
 const HIGHLIGHT_PILL_STYLES: Record<HighlightColor, string> = {
@@ -80,6 +94,15 @@ export const StudyHub: React.FC<StudyHubProps> = ({
   onTogglePrayerAnswered,
   onDeletePrayer,
   onNotify,
+  cloudUser = null,
+  familyGroup = null,
+  familyMembers = [],
+  familyPrayers = [],
+  initialStudyTab = null,
+  onAddFamilyPrayer,
+  onToggleFamilyPrayerAnswered,
+  onToggleFamilyPrayerPrayed,
+  onDeleteFamilyPrayer,
 }) => {
   const [tab, setTab] = useState<StudyTab>('search');
 
@@ -109,6 +132,8 @@ export const StudyHub: React.FC<StudyHubProps> = ({
   const [editingNoteKey, setEditingNoteKey] = useState<string | null>(null);
 
   // Prayer form state
+  const [prayerScope, setPrayerScope] = useState<'personal' | 'family'>('personal');
+  const [shareWithFamily, setShareWithFamily] = useState(false);
   const [prayerFilter, setPrayerFilter] = useState<'active' | 'answered' | 'all'>('active');
   const [prayerTitle, setPrayerTitle] = useState('');
   const [prayerBody, setPrayerBody] = useState('');
@@ -264,19 +289,47 @@ export const StudyHub: React.FC<StudyHubProps> = ({
       .sort((a, b) => (b.dateRead || '').localeCompare(a.dateRead || ''));
   }, [chapters]);
 
+  useEffect(() => {
+    if (!initialStudyTab) return;
+    setTab(initialStudyTab.tab);
+    if (initialStudyTab.prayerScope) {
+      setPrayerScope(initialStudyTab.prayerScope);
+      setShareWithFamily(initialStudyTab.prayerScope === 'family');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialStudyTab?.nonce]);
+
+  useEffect(() => {
+    if (!familyGroup && prayerScope === 'family') {
+      setPrayerScope('personal');
+      setShareWithFamily(false);
+    }
+  }, [familyGroup, prayerScope]);
+
   const filteredPrayers = useMemo(() => {
     return prayers
       .filter((p) => (prayerFilter === 'all' ? true : p.status === prayerFilter))
       .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
   }, [prayers, prayerFilter]);
 
+  const filteredFamilyPrayers = useMemo(() => {
+    return familyPrayers
+      .filter((p) => (prayerFilter === 'all' ? true : p.status === prayerFilter))
+      .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+  }, [familyPrayers, prayerFilter]);
+
   const handlePrayerSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!prayerTitle.trim()) return;
-    onAddPrayer({ title: prayerTitle.trim(), body: prayerBody.trim() });
+    if (familyGroup && shareWithFamily && onAddFamilyPrayer) {
+      onAddFamilyPrayer({ title: prayerTitle.trim(), body: prayerBody.trim() });
+      setPrayerScope('family');
+    } else {
+      onAddPrayer({ title: prayerTitle.trim(), body: prayerBody.trim() });
+      onNotify('Added to Prayer Journal');
+    }
     setPrayerTitle('');
     setPrayerBody('');
-    onNotify('Added to Prayer Journal');
   };
 
   const tabs: { id: StudyTab; label: string; icon: React.ComponentType<{ className?: string }>; count?: number }[] = [
@@ -288,7 +341,9 @@ export const StudyHub: React.FC<StudyHubProps> = ({
       id: 'prayers',
       label: 'Prayers',
       icon: Heart,
-      count: prayers.filter((p) => p.status === 'active').length,
+      count:
+        prayers.filter((p) => p.status === 'active').length +
+        familyPrayers.filter((p) => p.status === 'active').length,
     },
   ];
 
@@ -888,9 +943,37 @@ export const StudyHub: React.FC<StudyHubProps> = ({
             onSubmit={handlePrayerSubmit}
             className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-[#1e293b] border border-slate-200 dark:border-slate-700/70 space-y-3"
           >
-            <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-              <Heart className="w-4 h-4 text-rose-500" />
-              New Prayer Request
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                <Heart className="w-4 h-4 text-rose-500" />
+                New Prayer Request
+              </div>
+              {familyGroup && (
+                <div className="inline-flex rounded-xl p-0.5 bg-slate-100 dark:bg-[#0f172a] border border-slate-200 dark:border-slate-700/70">
+                  <button
+                    type="button"
+                    onClick={() => setShareWithFamily(false)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors ${
+                      !shareWithFamily
+                        ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-100 shadow-sm'
+                        : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    Private
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShareWithFamily(true)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors ${
+                      shareWithFamily
+                        ? 'bg-emerald-600 text-white shadow-sm'
+                        : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    Share with Family
+                  </button>
+                </div>
+              )}
             </div>
             <input
               type="text"
@@ -916,24 +999,162 @@ export const StudyHub: React.FC<StudyHubProps> = ({
             </button>
           </form>
 
-          <div className="flex items-center gap-1.5">
-            {(['active', 'answered', 'all'] as const).map((f) => (
-              <button
-                key={f}
-                type="button"
-                onClick={() => setPrayerFilter(f)}
-                className={`px-3 py-1.5 rounded-xl text-xs font-semibold capitalize border transition-colors ${
-                  prayerFilter === f
-                    ? 'bg-emerald-600 border-emerald-600 text-white'
-                    : 'bg-white dark:bg-[#1e293b] border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
-                }`}
-              >
-                {f}
-              </button>
-            ))}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              {(['active', 'answered', 'all'] as const).map((f) => (
+                <button
+                  key={f}
+                  type="button"
+                  onClick={() => setPrayerFilter(f)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold capitalize border transition-colors ${
+                    prayerFilter === f
+                      ? 'bg-emerald-600 border-emerald-600 text-white'
+                      : 'bg-white dark:bg-[#1e293b] border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  {f}
+                </button>
+              ))}
+            </div>
+
+            {familyGroup && (
+              <div className="inline-flex rounded-xl p-0.5 bg-white dark:bg-[#1e293b] border border-slate-200 dark:border-slate-700">
+                <button
+                  type="button"
+                  onClick={() => setPrayerScope('personal')}
+                  className={`px-3 py-1 rounded-lg text-xs font-semibold transition-colors ${
+                    prayerScope === 'personal'
+                      ? 'bg-emerald-600 text-white'
+                      : 'text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  Personal ({prayers.filter((p) => p.status === 'active').length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPrayerScope('family')}
+                  className={`px-3 py-1 rounded-lg text-xs font-semibold transition-colors ${
+                    prayerScope === 'family'
+                      ? 'bg-sky-600 text-white'
+                      : 'text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  Family ({familyPrayers.filter((p) => p.status === 'active').length})
+                </button>
+              </div>
+            )}
           </div>
 
-          {filteredPrayers.length === 0 ? (
+          {prayerScope === 'family' && familyGroup ? (
+            filteredFamilyPrayers.length === 0 ? (
+              <div className="rounded-2xl bg-white dark:bg-[#1e293b] border border-slate-200 dark:border-slate-700/70 p-8 text-center text-sm text-slate-500 dark:text-slate-400">
+                No {prayerFilter === 'all' ? '' : prayerFilter} shared prayers in {familyGroup.name} yet. Toggle <strong>Share with Family</strong> above to post one!
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {filteredFamilyPrayers.map((p) => {
+                  const st = PROFILE_COLOR_STYLES[p.authorColor] ?? PROFILE_COLOR_STYLES.emerald;
+                  const refBook = p.reference ? getBookById(p.reference.bookId) : null;
+                  const canManage = Boolean(
+                    cloudUser && (p.authorUid === cloudUser.uid || familyGroup.ownerUid === cloudUser.uid)
+                  );
+                  const iPrayed = Boolean(cloudUser && p.prayedBy.includes(cloudUser.uid));
+                  const memberCount = Math.max(familyMembers.length, familyGroup.memberUids.length);
+                  return (
+                    <div
+                      key={p.id}
+                      className={`p-4 rounded-2xl border flex items-start justify-between gap-3 ${
+                        p.status === 'answered'
+                          ? 'bg-emerald-500/8 border-emerald-500/30'
+                          : 'bg-white dark:bg-[#1e293b] border-slate-200 dark:border-slate-700/70'
+                      }`}
+                    >
+                      <div className="flex items-start gap-3 min-w-0 flex-1">
+                        {canManage ? (
+                          <button
+                            type="button"
+                            onClick={() => onToggleFamilyPrayerAnswered?.(p)}
+                            aria-label={p.status === 'answered' ? 'Mark active' : 'Mark answered'}
+                            className={`w-6 h-6 mt-0.5 rounded-lg border flex items-center justify-center shrink-0 transition-colors ${
+                              p.status === 'answered'
+                                ? 'bg-emerald-500 border-emerald-500 text-white'
+                                : 'border-slate-300 dark:border-slate-600 hover:border-emerald-500'
+                            }`}
+                          >
+                            {p.status === 'answered' && <Check className="w-3.5 h-3.5 stroke-[3]" />}
+                          </button>
+                        ) : (
+                          <div
+                            className={`w-7 h-7 mt-0.5 rounded-full flex items-center justify-center text-xs font-bold shrink-0 ${st.bg} ${st.text}`}
+                          >
+                            {p.authorName.charAt(0).toUpperCase()}
+                          </div>
+                        )}
+                        <div className="min-w-0 space-y-1.5 flex-1">
+                          <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 flex flex-wrap items-center gap-2">
+                            <span>{p.title}</span>
+                            <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${st.bg} ${st.text}`}>
+                              {p.authorName}
+                            </span>
+                            {p.status === 'answered' && (
+                              <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-700 dark:text-emerald-300">
+                                <CheckCircle2 className="w-3 h-3" />
+                                Answered
+                              </span>
+                            )}
+                          </div>
+                          {p.body && (
+                            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-wrap">
+                              {p.body}
+                            </p>
+                          )}
+                          <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
+                            <button
+                              type="button"
+                              onClick={() => onToggleFamilyPrayerPrayed?.(p)}
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border font-semibold transition-colors ${
+                                iPrayed
+                                  ? 'bg-rose-500/15 border-rose-500/40 text-rose-600 dark:text-rose-300'
+                                  : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-rose-400/50'
+                              }`}
+                            >
+                              <Heart className={`w-3 h-3 ${iPrayed ? 'fill-current' : ''}`} />
+                              {iPrayed ? 'Prayed' : 'I Prayed'} · {p.prayedBy.length}/{memberCount}
+                            </button>
+                            <span>Added {p.createdAt.slice(0, 10)}</span>
+                            {p.answeredAt && <span>· Answered {p.answeredAt.slice(0, 10)}</span>}
+                            {refBook && p.reference && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onOpenPassage(p.reference!.bookId, p.reference!.chapter, p.reference!.verse)
+                                }
+                                className="text-sky-600 dark:text-sky-400 font-medium hover:underline"
+                              >
+                                {refBook.shortName} {p.reference.chapter}
+                                {p.reference.verse ? `:${p.reference.verse}` : ''}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      {canManage && (
+                        <button
+                          type="button"
+                          onClick={() => onDeleteFamilyPrayer?.(p.id)}
+                          aria-label="Delete shared prayer"
+                          className="p-1.5 text-slate-400 hover:text-rose-500 shrink-0"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )
+          ) : filteredPrayers.length === 0 ? (
             <div className="rounded-2xl bg-white dark:bg-[#1e293b] border border-slate-200 dark:border-slate-700/70 p-8 text-center text-sm text-slate-500 dark:text-slate-400">
               No {prayerFilter === 'all' ? '' : prayerFilter} prayers listed yet.
             </div>

@@ -229,3 +229,52 @@ export interface StrongsEntry {
   outline: StrongsOutlineItem[];
   rawFallback?: string;
 }
+
+export interface FamilyGroup {
+  id: string;
+  name: string;
+  ownerUid: string;
+  inviteCode: string;
+  memberUids: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface FamilyProgressSnapshot {
+  chaptersRead: number;
+  percentComplete: number;
+  streak: number;
+  todayDone: number;
+  todayTotal: number;
+  plan: ReadingPlanId;
+  currentPassage?: string;
+  lastReadDate?: string;
+}
+
+export interface FamilyMemberProgress extends FamilyProgressSnapshot {
+  uid: string;
+  displayName: string;
+  color: ProfileColor;
+  photoURL?: string;
+  joinedAt: string;
+  updatedAt: string;
+}
+
+export interface FamilyPrayerItem {
+  id: string;
+  authorUid: string;
+  authorName: string;
+  authorColor: ProfileColor;
+  title: string;
+  body: string;
+  reference?: {
+    bookId: string;
+    chapter: number;
+    verse?: number;
+  };
+  status: 'active' | 'answered';
+  prayedBy: string[];
+  createdAt: string;
+  answeredAt?: string;
+  updatedAt: string;
+}

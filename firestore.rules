@@ -50,6 +50,80 @@ rules_version = '2';
 //   - Ownership is enforced strictly by the document path `{userId}` matching
 //     `request.auth.uid`; no `uid`/`role`/`isAdmin` field is accepted inside documents.
 //
+// ---------------------------------------------------------------
+// Cloud Family Groups with Invite Codes
+// ---------------------------------------------------------------
+//
+// Collection: userFamilies
+// Document ID: {userId} (must match Firebase Auth request.auth.uid)
+// Access: Strict owner-only get/create/update/delete; list disallowed.
+// Fields (exact keys):
+//   - familyId: string (required, 1..64 chars)
+//   - joinedAt: string (required, 1..64 chars)
+//
+// Collection: familyInvites
+// Document ID: {code} (must match ^[A-HJ-NP-Z2-9]{6}$)
+// Access: Authenticated get only; list disallowed (never enumerable); create by
+//   authenticated owner; update disallowed; delete by ownerUid only.
+// Fields (exact keys):
+//   - familyId: string (required, 1..64 chars)
+//   - familyName: string (required, 1..60 chars)
+//   - ownerUid: string (required, 1..128 chars, immutable; must match auth.uid on create)
+//   - createdAt: string (required, 1..64 chars)
+//
+// Collection: families
+// Document ID: {familyId}
+// Access: Member-only get; list disallowed; create by owner with memberUids == [auth.uid];
+//   update restricted to owner update (no arbitrary adds), self-join with active invite,
+//   or non-owner self-leave; delete by ownerUid only.
+// Fields (exact keys):
+//   - name: string (required, 1..60 chars)
+//   - ownerUid: string (required, 1..128 chars, immutable)
+//   - inviteCode: string (required, matches ^[A-HJ-NP-Z2-9]{6}$)
+//   - memberUids: list (required, size 1..20)
+//   - createdAt: string (required, 1..64 chars, immutable)
+//   - updatedAt: string (required, 1..64 chars)
+//
+// Subcollection: families/{familyId}/members
+// Document ID: {memberUid}
+// Access: Family-member get/list; create/update only by family member for own uid;
+//   delete by member themselves or family owner.
+// Fields (no PII / email):
+//   - uid: string (required, == memberUid)
+//   - displayName: string (required, 1..50 chars)
+//   - color: string (required, 'emerald' | 'sky' | 'amber' | 'indigo' | 'rose')
+//   - photoURL: string (optional, 0..500 chars)
+//   - chaptersRead: int (required, 0..1189)
+//   - percentComplete: int | float (required, 0..100)
+//   - streak: int (required, 0..10000)
+//   - todayDone: int (required, 0..50)
+//   - todayTotal: int (required, 0..50)
+//   - plan: string (required, ReadingPlanId enum)
+//   - currentPassage: string (optional, 0..60 chars)
+//   - lastReadDate: string (optional, 0..32 chars)
+//   - joinedAt: string (required, 1..64 chars)
+//   - updatedAt: string (required, 1..64 chars)
+//
+// Subcollection: families/{familyId}/prayers
+// Document ID: {prayerId}
+// Access: Family-member get/list; create by family member with authorUid == auth.uid;
+//   update by family member (immutable id/authorUid/createdAt) restricted to author,
+//   family owner, or non-author self-toggling `prayedBy` (+ `updatedAt` only);
+//   delete by author or family owner (must be family member).
+// Fields:
+//   - id: string (required, 1..64 chars, == prayerId, immutable)
+//   - authorUid: string (required, 1..128 chars, immutable)
+//   - authorName: string (required, 1..50 chars)
+//   - authorColor: string (required, 'emerald' | 'sky' | 'amber' | 'indigo' | 'rose')
+//   - title: string (required, 1..160 chars)
+//   - body: string (required, 0..1000 chars)
+//   - reference: map (optional, exact keys: bookId (1..16), chapter (1..200), opt verse (1..200))
+//   - status: string (required, 'active' | 'answered')
+//   - prayedBy: list (required, size 0..20)
+//   - createdAt: string (required, 1..64 chars, immutable)
+//   - answeredAt: string | null (optional, <= 64 chars)
+//   - updatedAt: string (required, 1..64 chars)
+//
 // ===============================================================
 
 service cloud.firestore {
@@ -228,6 +302,199 @@ service cloud.firestore {
     }
 
     // ===============================================================
+    // Family Group Helper Functions & Domain Validators
+    // ===============================================================
+
+    function familyDocPath(familyId) {
+      return /databases/$(database)/documents/families/$(familyId);
+    }
+
+    function isFamilyMember(familyId) {
+      return isAuthenticated()
+        && exists(familyDocPath(familyId))
+        && request.auth.uid in get(familyDocPath(familyId)).data.memberUids;
+    }
+
+    function isFamilyOwner(familyId) {
+      return isAuthenticated()
+        && exists(familyDocPath(familyId))
+        && get(familyDocPath(familyId)).data.ownerUid == request.auth.uid;
+    }
+
+    function isValidInviteCode(code) {
+      return code is string && code.matches('^[A-HJ-NP-Z2-9]{6}$');
+    }
+
+    function isValidFamilyColor(color) {
+      return color in ['emerald', 'sky', 'amber', 'indigo', 'rose'];
+    }
+
+    function isValidUserFamily(data) {
+      return data.keys().hasAll(['familyId', 'joinedAt'])
+        && data.keys().hasOnly(['familyId', 'joinedAt'])
+        && isBoundedString(data.familyId, 1, 64)
+        && isBoundedString(data.joinedAt, 1, 64);
+    }
+
+    function isValidFamilyInvite(data) {
+      return data.keys().hasAll(['familyId', 'familyName', 'ownerUid', 'createdAt'])
+        && data.keys().hasOnly(['familyId', 'familyName', 'ownerUid', 'createdAt'])
+        && isBoundedString(data.familyId, 1, 64)
+        && isBoundedString(data.familyName, 1, 60)
+        && isBoundedString(data.ownerUid, 1, 128)
+        && isBoundedString(data.createdAt, 1, 64);
+    }
+
+    function isValidFamilyGroup(data) {
+      return data.keys().hasAll([
+          'name',
+          'ownerUid',
+          'inviteCode',
+          'memberUids',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'name',
+          'ownerUid',
+          'inviteCode',
+          'memberUids',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isBoundedString(data.name, 1, 60)
+        && isBoundedString(data.ownerUid, 1, 128)
+        && isValidInviteCode(data.inviteCode)
+        && data.memberUids is list
+        && data.memberUids.size() >= 1
+        && data.memberUids.size() <= 20
+        && isBoundedString(data.createdAt, 1, 64)
+        && isBoundedString(data.updatedAt, 1, 64);
+    }
+
+    function isValidFamilyMember(data, memberUid) {
+      let validPlans = [
+        'canonical',
+        'blended',
+        'mcheyne',
+        'chronological',
+        'nt90',
+        'psalms_proverbs',
+        'custom'
+      ];
+      return data.keys().hasAll([
+          'uid',
+          'displayName',
+          'color',
+          'chaptersRead',
+          'percentComplete',
+          'streak',
+          'todayDone',
+          'todayTotal',
+          'plan',
+          'joinedAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'displayName',
+          'color',
+          'photoURL',
+          'chaptersRead',
+          'percentComplete',
+          'streak',
+          'todayDone',
+          'todayTotal',
+          'plan',
+          'currentPassage',
+          'lastReadDate',
+          'joinedAt',
+          'updatedAt'
+        ])
+        && data.uid is string
+        && data.uid == memberUid
+        && isBoundedString(data.displayName, 1, 50)
+        && isValidFamilyColor(data.color)
+        && (!('photoURL' in data) || isBoundedString(data.photoURL, 0, 500))
+        && isIntInRange(data.chaptersRead, 0, 1189)
+        && (data.percentComplete is int || data.percentComplete is float)
+        && data.percentComplete >= 0
+        && data.percentComplete <= 100
+        && isIntInRange(data.streak, 0, 10000)
+        && isIntInRange(data.todayDone, 0, 50)
+        && isIntInRange(data.todayTotal, 0, 50)
+        && data.plan in validPlans
+        && (!('currentPassage' in data) || isBoundedString(data.currentPassage, 0, 60))
+        && (!('lastReadDate' in data) || isBoundedString(data.lastReadDate, 0, 32))
+        && isBoundedString(data.joinedAt, 1, 64)
+        && isBoundedString(data.updatedAt, 1, 64);
+    }
+
+    function isValidPrayerReference(ref) {
+      return ref is map
+        && ref.keys().hasAll(['bookId', 'chapter'])
+        && ref.keys().hasOnly(['bookId', 'chapter', 'verse'])
+        && isBoundedString(ref.bookId, 1, 16)
+        && isIntInRange(ref.chapter, 1, 200)
+        && (!('verse' in ref) || isIntInRange(ref.verse, 1, 200));
+    }
+
+    function isValidFamilyPrayer(data, prayerId) {
+      return data.keys().hasAll([
+          'id',
+          'authorUid',
+          'authorName',
+          'authorColor',
+          'title',
+          'body',
+          'status',
+          'prayedBy',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'authorUid',
+          'authorName',
+          'authorColor',
+          'title',
+          'body',
+          'reference',
+          'status',
+          'prayedBy',
+          'createdAt',
+          'answeredAt',
+          'updatedAt'
+        ])
+        && isBoundedString(data.id, 1, 64)
+        && data.id == prayerId
+        && isBoundedString(data.authorUid, 1, 128)
+        && isBoundedString(data.authorName, 1, 50)
+        && isValidFamilyColor(data.authorColor)
+        && isBoundedString(data.title, 1, 160)
+        && isBoundedString(data.body, 0, 1000)
+        && (!('reference' in data) || isValidPrayerReference(data.reference))
+        && data.status in ['active', 'answered']
+        && data.prayedBy is list
+        && data.prayedBy.size() <= 20
+        && isBoundedString(data.createdAt, 1, 64)
+        && (!('answeredAt' in data)
+            || data.answeredAt == null
+            || (data.answeredAt is string && data.answeredAt.size() <= 64))
+        && isBoundedString(data.updatedAt, 1, 64);
+    }
+
+    // Ensure non-author members toggling `prayedBy` can only add or remove their own UID.
+    function isValidPrayedBySelfToggle(oldList, newList) {
+      let oldSet = oldList.toSet();
+      let newSet = newList.toSet();
+      let uidSet = [request.auth.uid].toSet();
+      return (newSet == oldSet.union(uidSet) && newList.size() == oldList.size() + 1)
+        || (newSet == oldSet.difference(uidSet) && newList.size() == oldList.size() - 1)
+        || (newSet == oldSet && newList.size() == oldList.size());
+    }
+
+    // ===============================================================
     // Collection Rules
     // ===============================================================
 
@@ -238,6 +505,109 @@ service cloud.firestore {
       allow create: if isOwner(userId) && isValidUserStateDoc(request.resource.data);
       allow update: if isOwner(userId) && isValidUserStateDoc(request.resource.data);
       allow delete: if isOwner(userId);
+    }
+
+    // Per-user pointer to the user's active cloud family group.
+    match /userFamilies/{userId} {
+      allow get: if isOwner(userId);
+      allow list: if false;
+      allow create: if isOwner(userId) && isValidUserFamily(request.resource.data);
+      allow update: if isOwner(userId) && isValidUserFamily(request.resource.data);
+      allow delete: if isOwner(userId);
+    }
+
+    // Invite-code lookup documents (non-enumerable; readable only by exact code).
+    match /familyInvites/{code} {
+      allow get: if isAuthenticated();
+      allow list: if false;
+      allow create: if isAuthenticated()
+        && isValidInviteCode(code)
+        && isValidFamilyInvite(request.resource.data)
+        && request.resource.data.ownerUid == request.auth.uid;
+      allow update: if false;
+      allow delete: if isAuthenticated()
+        && resource.data.ownerUid == request.auth.uid;
+    }
+
+    // Cloud family groups.
+    match /families/{familyId} {
+      allow get: if isAuthenticated()
+        && request.auth.uid in resource.data.memberUids;
+      allow list: if false;
+      allow create: if isAuthenticated()
+        && isValidFamilyGroup(request.resource.data)
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.memberUids == [request.auth.uid];
+      allow update: if isAuthenticated()
+        && isValidFamilyGroup(request.resource.data)
+        && request.resource.data.ownerUid == resource.data.ownerUid
+        && request.resource.data.createdAt == resource.data.createdAt
+        && (
+          // Case A: Owner update (rename, rotate inviteCode, update updatedAt, or remove members).
+          (
+            resource.data.ownerUid == request.auth.uid
+            && request.auth.uid in request.resource.data.memberUids
+            && resource.data.memberUids.hasAll(request.resource.data.memberUids)
+          )
+          // Case B: Self-join with active invite matching this family (works with arrayUnion).
+          || (
+            !(request.auth.uid in resource.data.memberUids)
+            && request.resource.data.name == resource.data.name
+            && request.resource.data.inviteCode == resource.data.inviteCode
+            && request.resource.data.memberUids.size() == resource.data.memberUids.size() + 1
+            && request.resource.data.memberUids.hasAll(resource.data.memberUids)
+            && request.auth.uid in request.resource.data.memberUids
+            && request.resource.data.memberUids.size() <= 20
+            && exists(/databases/$(database)/documents/familyInvites/$(resource.data.inviteCode))
+            && get(/databases/$(database)/documents/familyInvites/$(resource.data.inviteCode)).data.familyId == familyId
+          )
+          // Case C: Non-owner self-leave (works with arrayRemove; cannot drop other members).
+          || (
+            request.auth.uid in resource.data.memberUids
+            && request.auth.uid != resource.data.ownerUid
+            && request.resource.data.name == resource.data.name
+            && request.resource.data.inviteCode == resource.data.inviteCode
+            && request.resource.data.memberUids.size() == resource.data.memberUids.size() - 1
+            && resource.data.memberUids.hasAll(request.resource.data.memberUids)
+            && request.resource.data.memberUids.hasAll(resource.data.memberUids.removeAll([request.auth.uid]))
+            && !(request.auth.uid in request.resource.data.memberUids)
+          )
+        );
+      allow delete: if isAuthenticated()
+        && resource.data.ownerUid == request.auth.uid;
+
+      // Shared member reading-progress snapshots (no PII/email).
+      match /members/{memberUid} {
+        allow get, list: if isFamilyMember(familyId);
+        allow create, update: if isFamilyMember(familyId)
+          && request.auth.uid == memberUid
+          && isValidFamilyMember(request.resource.data, memberUid);
+        allow delete: if isAuthenticated()
+          && (request.auth.uid == memberUid || isFamilyOwner(familyId));
+      }
+
+      // Shared family prayer board.
+      match /prayers/{prayerId} {
+        allow get, list: if isFamilyMember(familyId);
+        allow create: if isFamilyMember(familyId)
+          && request.resource.data.authorUid == request.auth.uid
+          && isValidFamilyPrayer(request.resource.data, prayerId);
+        allow update: if isFamilyMember(familyId)
+          && isValidFamilyPrayer(request.resource.data, prayerId)
+          && request.resource.data.id == resource.data.id
+          && request.resource.data.authorUid == resource.data.authorUid
+          && request.resource.data.createdAt == resource.data.createdAt
+          && (
+            resource.data.authorUid == request.auth.uid
+            || isFamilyOwner(familyId)
+            || (
+              request.resource.data.diff(resource.data).affectedKeys().hasOnly(['prayedBy', 'updatedAt'])
+              && isValidPrayedBySelfToggle(resource.data.prayedBy, request.resource.data.prayedBy)
+            )
+          );
+        allow delete: if isFamilyMember(familyId)
+          && (resource.data.authorUid == request.auth.uid || isFamilyOwner(familyId));
+      }
     }
 
     // Default deny all other collections, subcollections, and paths.
