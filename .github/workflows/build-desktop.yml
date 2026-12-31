@@ -22,12 +22,17 @@ jobs:
             os_label: Windows (.exe)
             build_cmd: npm run build:win
             artifact_name: DailyBibleReading-Windows-Installer
-            artifact_path: release/*.exe
+            artifact_path: |
+              release/*.exe
+              release/*.blockmap
+              release/latest.yml
           - os: macos-latest
             os_label: macOS (.dmg)
             build_cmd: npm run build:mac
             artifact_name: DailyBibleReading-Mac-Installer
-            artifact_path: release/*.dmg
+            artifact_path: |
+              release/*.dmg
+              release/latest-mac.yml
 
     steps:
       - name: Checkout repository

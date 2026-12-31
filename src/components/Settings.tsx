@@ -6,9 +6,12 @@ import {
   Download,
   ExternalLink,
   KeyRound,
+  Loader2,
   Moon,
   Plus,
+  RefreshCw,
   RotateCcw,
+  Sparkles,
   Sun,
   Trash2,
   Upload,
@@ -40,12 +43,22 @@ import type {
 } from '../types/bible';
 import { getJan1OfYear, toLocalDateString } from '../utils/dateStats';
 import { READING_PLANS } from '../utils/readingPlans';
+import {
+  APP_VERSION,
+  RELEASES_PAGE_URL,
+  detectPlatformLabel,
+} from '../services/updater';
+import type { DesktopUpdateState } from '../vite-env';
 import { PROFILE_COLOR_STYLES } from './ProfileSwitcher';
 
 interface SettingsProps {
   state: AppState;
   profiles: ProfileSummary[];
   activeProfileId: string;
+  updateState: DesktopUpdateState;
+  onCheckUpdates: () => void;
+  onDownloadUpdate: () => void;
+  onInstallUpdate: () => void;
   onSelectProfile: (id: string) => void;
   onCreateProfile: (name: string, color: ProfileColor) => void;
   onRenameProfile: (id: string, name: string, color: ProfileColor) => void;
@@ -69,6 +82,10 @@ export const Settings: React.FC<SettingsProps> = ({
   state,
   profiles,
   activeProfileId,
+  updateState,
+  onCheckUpdates,
+  onDownloadUpdate,
+  onInstallUpdate,
   onSelectProfile,
   onCreateProfile,
   onRenameProfile,
@@ -735,6 +752,108 @@ export const Settings: React.FC<SettingsProps> = ({
                 Yes, Reset Profile
               </button>
             </div>
+          </div>
+        )}
+      </section>
+
+      {/* App Updates */}
+      <section className="rounded-2xl bg-white dark:bg-[#1e293b] border border-slate-200 dark:border-slate-700/70 p-5 sm:p-6 space-y-4 shadow-sm">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <Sparkles className="w-5 h-5 text-sky-500 mt-0.5" />
+            <div>
+              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                App Updates
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Current version: <strong className="text-slate-700 dark:text-slate-200">v{APP_VERSION}</strong> · {detectPlatformLabel()}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {updateState.status === 'ready' ? (
+              <button
+                type="button"
+                onClick={onInstallUpdate}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white transition-colors"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                Restart &amp; Install v{updateState.version}
+              </button>
+            ) : updateState.status === 'available' ? (
+              <button
+                type="button"
+                onClick={onDownloadUpdate}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white transition-colors"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Update to v{updateState.version}
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={updateState.status === 'checking' || updateState.status === 'downloading'}
+                onClick={onCheckUpdates}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-50 transition-colors"
+              >
+                {updateState.status === 'checking' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <RefreshCw className="w-3.5 h-3.5" />
+                )}
+                {updateState.status === 'checking' ? 'Checking…' : 'Check for Updates'}
+              </button>
+            )}
+
+            <a
+              href={updateState.releaseUrl || RELEASES_PAGE_URL}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 px-3 py-2 rounded-xl text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200"
+            >
+              Releases
+              <ExternalLink className="w-3 h-3" />
+            </a>
+          </div>
+        </div>
+
+        {updateState.status === 'downloading' && (
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-xs text-sky-600 dark:text-sky-400 font-medium">
+              <span>Downloading v{updateState.version}…</span>
+              <span className="tabular-nums">{updateState.percent}%</span>
+            </div>
+            <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+              <div
+                className="h-full rounded-full bg-sky-500 transition-all duration-300"
+                style={{ width: `${updateState.percent}%` }}
+              />
+            </div>
+          </div>
+        )}
+
+        {updateState.status === 'up_to_date' && (
+          <div className="text-xs text-emerald-600 dark:text-emerald-400 font-medium">
+            You’re running the latest version (v{APP_VERSION}).
+          </div>
+        )}
+
+        {updateState.status === 'ready' && (
+          <div className="text-xs text-emerald-600 dark:text-emerald-400 font-medium">
+            Update v{updateState.version} is downloaded and ready. Click Restart &amp; Install — your progress and notes stay safe.
+          </div>
+        )}
+
+        {updateState.status === 'available' && (
+          <div className="text-xs text-sky-600 dark:text-sky-400 font-medium">
+            Version v{updateState.version} is available! Updating never deletes your saved reading progress or notes.
+          </div>
+        )}
+
+        {updateState.status === 'error' && (
+          <div className="text-xs text-amber-600 dark:text-amber-400">
+            Could not check for updates right now. ({updateState.error || 'Offline'})
           </div>
         )}
       </section>

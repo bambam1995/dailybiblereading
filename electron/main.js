@@ -1,6 +1,10 @@
-const { app, BrowserWindow, shell, Menu, dialog } = require('electron');
+const { app, BrowserWindow, shell, Menu, dialog, ipcMain } = require('electron');
 const fs = require('fs');
+const https = require('https');
 const path = require('path');
+
+const GITHUB_OWNER = 'bambam1995';
+const GITHUB_REPO = 'dailybiblereading';
 
 function logError(label, err) {
   try {
@@ -20,6 +24,298 @@ if (!gotTheLock) {
 let mainWindow = null;
 let httpServer = null;
 let serverUrl = null;
+let autoUpdater = null;
+let isManualUpdateCheck = false;
+
+let updateState = {
+  status: 'idle', // 'idle' | 'checking' | 'available' | 'downloading' | 'ready' | 'up_to_date' | 'error'
+  currentVersion: app.getVersion(),
+  version: null,
+  percent: 0,
+  downloadUrl: null,
+  releaseUrl: `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest`,
+  platform: process.platform,
+  error: null,
+};
+
+function broadcastUpdateState(patch = {}) {
+  updateState = {
+    ...updateState,
+    ...patch,
+    currentVersion: app.getVersion(),
+    platform: process.platform,
+  };
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('updater:status', updateState);
+  }
+}
+
+function compareSemver(a, b) {
+  const pa = String(a).replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = String(b).replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const na = pa[i] || 0;
+    const nb = pb[i] || 0;
+    if (na > nb) return 1;
+    if (na < nb) return -1;
+  }
+  return 0;
+}
+
+function fetchLatestGithubRelease() {
+  return new Promise((resolve, reject) => {
+    const req = https.get(
+      {
+        hostname: 'api.github.com',
+        path: `/repos/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest`,
+        headers: {
+          'User-Agent': `DailyBibleReading/${app.getVersion()}`,
+          Accept: 'application/vnd.github+json',
+        },
+        timeout: 10000,
+      },
+      (res) => {
+        let body = '';
+        res.on('data', (chunk) => {
+          body += chunk;
+        });
+        res.on('end', () => {
+          if (res.statusCode !== 200) {
+            return reject(new Error(`GitHub API HTTP ${res.statusCode}`));
+          }
+          try {
+            resolve(JSON.parse(body));
+          } catch (e) {
+            reject(e);
+          }
+        });
+      }
+    );
+    req.on('error', reject);
+    req.on('timeout', () => {
+      req.destroy();
+      reject(new Error('Update check timed out'));
+    });
+  });
+}
+
+async function checkMacUpdate(manual = false) {
+  try {
+    broadcastUpdateState({ status: 'checking', error: null });
+    const release = await fetchLatestGithubRelease();
+    const latestVersion = (release.tag_name || '').replace(/^v/i, '');
+    const currentVersion = app.getVersion();
+
+    if (latestVersion && compareSemver(latestVersion, currentVersion) > 0) {
+      const arch = process.arch === 'arm64' ? 'arm64' : 'x64';
+      const assets = Array.isArray(release.assets) ? release.assets : [];
+      const dmgAsset =
+        assets.find((a) => a.name.endsWith(`Mac-${arch}.dmg`)) ||
+        assets.find((a) => a.name.endsWith('.dmg'));
+      const downloadUrl = dmgAsset ? dmgAsset.browser_download_url : release.html_url;
+
+      broadcastUpdateState({
+        status: 'available',
+        version: latestVersion,
+        downloadUrl,
+        releaseUrl: release.html_url,
+      });
+
+      if (manual && mainWindow && !mainWindow.isDestroyed()) {
+        const { response } = await dialog.showMessageBox(mainWindow, {
+          type: 'info',
+          title: 'Update Available',
+          message: `Daily Bible Reading v${latestVersion} is available!`,
+          detail: `You are currently on v${currentVersion}. Click Download Update to get the new Mac installer (your progress and notes stay safe).`,
+          buttons: ['Download Update', 'Not Now'],
+          defaultId: 0,
+          cancelId: 1,
+        });
+        if (response === 0 && downloadUrl) {
+          shell.openExternal(downloadUrl);
+        }
+      }
+    } else {
+      broadcastUpdateState({ status: 'up_to_date', version: null, downloadUrl: null });
+      if (manual && mainWindow && !mainWindow.isDestroyed()) {
+        await dialog.showMessageBox(mainWindow, {
+          type: 'info',
+          title: 'No Updates Available',
+          message: `Daily Bible Reading v${currentVersion} is up to date.`,
+        });
+      }
+    }
+  } catch (err) {
+    logError('Mac update check failed', err);
+    broadcastUpdateState({ status: 'error', error: err.message });
+    if (manual && mainWindow && !mainWindow.isDestroyed()) {
+      await dialog.showMessageBox(mainWindow, {
+        type: 'warning',
+        title: 'Update Check Unavailable',
+        message: 'Could not check for updates right now.',
+        detail: 'Check your internet connection and try again.',
+      });
+    }
+  }
+}
+
+function setupAutoUpdater() {
+  if (!app.isPackaged) return;
+
+  if (process.platform === 'win32') {
+    try {
+      autoUpdater = require('electron-updater').autoUpdater;
+    } catch (err) {
+      logError('Failed to load electron-updater', err);
+      return;
+    }
+
+    autoUpdater.autoDownload = false;
+    autoUpdater.autoInstallOnAppQuit = false;
+
+    autoUpdater.on('checking-for-update', () => {
+      broadcastUpdateState({ status: 'checking', error: null });
+    });
+
+    autoUpdater.on('update-available', (info) => {
+      broadcastUpdateState({
+        status: 'available',
+        version: info.version,
+        percent: 0,
+        error: null,
+        releaseUrl: `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/tag/v${info.version}`,
+      });
+      if (isManualUpdateCheck && mainWindow && !mainWindow.isDestroyed()) {
+        isManualUpdateCheck = false;
+        dialog
+          .showMessageBox(mainWindow, {
+            type: 'info',
+            title: 'Update Available',
+            message: `Daily Bible Reading v${info.version} is available!`,
+            detail: 'Download it now and restart when ready? Your progress and notes stay safe.',
+            buttons: ['Download Update', 'Not Now'],
+            defaultId: 0,
+            cancelId: 1,
+          })
+          .then(({ response }) => {
+            if (response === 0) {
+              broadcastUpdateState({ status: 'downloading', percent: 0 });
+              autoUpdater.downloadUpdate().catch((err) => {
+                logError('Update download failed', err);
+                broadcastUpdateState({ status: 'available', percent: 0, error: err.message });
+              });
+            }
+          });
+      }
+    });
+
+    autoUpdater.on('update-not-available', () => {
+      broadcastUpdateState({ status: 'up_to_date', version: null, percent: 0, error: null });
+      if (isManualUpdateCheck && mainWindow && !mainWindow.isDestroyed()) {
+        isManualUpdateCheck = false;
+        dialog.showMessageBox(mainWindow, {
+          type: 'info',
+          title: 'No Updates Available',
+          message: `Daily Bible Reading v${app.getVersion()} is up to date.`,
+        });
+      }
+    });
+
+    autoUpdater.on('download-progress', (progress) => {
+      broadcastUpdateState({
+        status: 'downloading',
+        percent: Math.round(progress.percent || 0),
+      });
+    });
+
+    autoUpdater.on('update-downloaded', (info) => {
+      broadcastUpdateState({ status: 'ready', version: info.version, percent: 100, error: null });
+    });
+
+    autoUpdater.on('error', (err) => {
+      logError('Windows updater error', err);
+      broadcastUpdateState({
+        status: updateState.version ? 'available' : 'error',
+        percent: 0,
+        error: err.message,
+      });
+      if (isManualUpdateCheck && mainWindow && !mainWindow.isDestroyed()) {
+        isManualUpdateCheck = false;
+        dialog.showMessageBox(mainWindow, {
+          type: 'warning',
+          title: 'Update Check Unavailable',
+          message: 'Could not check for updates right now.',
+          detail: 'Check your internet connection and try again.',
+        });
+      }
+    });
+
+    // Quiet background check 5 seconds after launch (no auto-download, no popup)
+    setTimeout(() => {
+      isManualUpdateCheck = false;
+      autoUpdater.checkForUpdates().catch(() => {});
+    }, 5000);
+  } else if (process.platform === 'darwin') {
+    setTimeout(() => {
+      checkMacUpdate(false);
+    }, 5000);
+  }
+}
+
+function triggerManualUpdateCheck(showDialog = true) {
+  if (!app.isPackaged) {
+    if (showDialog && mainWindow && !mainWindow.isDestroyed()) {
+      dialog.showMessageBox(mainWindow, {
+        type: 'info',
+        title: 'Development Mode',
+        message: 'Automatic updates run only in the installed desktop app.',
+      });
+    }
+    return;
+  }
+  if (process.platform === 'win32' && autoUpdater) {
+    isManualUpdateCheck = showDialog;
+    autoUpdater.checkForUpdates().catch(() => {});
+  } else if (process.platform === 'darwin') {
+    checkMacUpdate(showDialog);
+  }
+}
+
+function registerUpdaterIpc() {
+  ipcMain.handle('updater:get-state', () => updateState);
+
+  ipcMain.handle('updater:check', async () => {
+    triggerManualUpdateCheck(false);
+    return updateState;
+  });
+
+  ipcMain.handle('updater:download', async () => {
+    if (!app.isPackaged) return updateState;
+    if (process.platform === 'win32' && autoUpdater && updateState.status === 'available') {
+      broadcastUpdateState({ status: 'downloading', percent: 0, error: null });
+      autoUpdater.downloadUpdate().catch((err) => {
+        logError('Download failed', err);
+        broadcastUpdateState({ status: 'available', percent: 0, error: err.message });
+      });
+    } else if (process.platform === 'darwin' && updateState.downloadUrl) {
+      shell.openExternal(updateState.downloadUrl);
+    }
+    return updateState;
+  });
+
+  ipcMain.handle('updater:install', async () => {
+    if (process.platform === 'win32' && autoUpdater && updateState.status === 'ready') {
+      autoUpdater.quitAndInstall(false, true);
+    }
+    return updateState;
+  });
+
+  ipcMain.handle('updater:open-download', async (_event, url) => {
+    if (typeof url === 'string' && url.startsWith('https://')) {
+      shell.openExternal(url);
+    }
+  });
+}
 
 function createWindow(url) {
   mainWindow = new BrowserWindow({
@@ -75,6 +371,7 @@ function setupAppMenu() {
             label: app.name,
             submenu: [
               { role: 'about' },
+              { label: 'Check for Updates…', click: () => triggerManualUpdateCheck(true) },
               { type: 'separator' },
               { role: 'services' },
               { type: 'separator' },
@@ -94,6 +391,9 @@ function setupAppMenu() {
           label: 'Open Data Folder',
           click: () => shell.openPath(dataDir),
         },
+        ...(!isMac
+          ? [{ label: 'Check for Updates…', click: () => triggerManualUpdateCheck(true) }]
+          : []),
         { type: 'separator' },
         isMac ? { role: 'close' } : { role: 'quit' },
       ],
@@ -153,6 +453,7 @@ app.whenReady().then(async () => {
     const { startServer } = require('../server');
 
     setupAppMenu();
+    registerUpdaterIpc();
     const started = await startServer({
       host: '127.0.0.1',
       port: 0,
@@ -162,6 +463,7 @@ app.whenReady().then(async () => {
     httpServer = started.server;
     serverUrl = started.url;
     createWindow(serverUrl);
+    setupAutoUpdater();
   } catch (err) {
     logError('Startup failed', err);
     dialog.showErrorBox(

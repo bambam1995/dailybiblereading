@@ -42,6 +42,12 @@ import {
   toLocalDateString,
 } from './utils/dateStats';
 import { calculatePace, getReadingForDay } from './utils/readingPlans';
+import {
+  checkWebOrAndroidUpdate,
+  createInitialUpdateState,
+  isDesktopApp,
+} from './services/updater';
+import type { DesktopUpdateState } from './vite-env';
 
 export function App() {
   const [profiles, setProfiles] = useState<ProfileSummary[]>(DEFAULT_PROFILES);
@@ -51,10 +57,57 @@ export function App() {
   const [previousView, setPreviousView] = useState<AppView>('dashboard');
   const [focusVerse, setFocusVerse] = useState<number | null>(null);
   const [verseCardTarget, setVerseCardTarget] = useState<VerseCardTarget | null>(null);
+  const [updateState, setUpdateState] = useState<DesktopUpdateState>(() =>
+    createInitialUpdateState()
+  );
+  const [dismissedUpdateVer, setDismissedUpdateVer] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
   const notify = useCallback((message: string) => {
     setToast(message);
+  }, []);
+
+  // Wire up desktop auto-updater IPC or quiet Android update check
+  useEffect(() => {
+    if (isDesktopApp() && window.desktopUpdater) {
+      window.desktopUpdater.getState().then(setUpdateState).catch(() => {});
+      return window.desktopUpdater.onStatus(setUpdateState);
+    }
+    if (/android/i.test(navigator.userAgent)) {
+      const t = window.setTimeout(() => {
+        checkWebOrAndroidUpdate().then((res) => {
+          if (res.status === 'available') setUpdateState(res);
+        });
+      }, 6000);
+      return () => window.clearTimeout(t);
+    }
+    return undefined;
+  }, []);
+
+  const handleCheckUpdates = useCallback(async () => {
+    if (isDesktopApp() && window.desktopUpdater) {
+      setUpdateState((prev) => ({ ...prev, status: 'checking', error: null }));
+      await window.desktopUpdater.checkForUpdates();
+    } else {
+      setUpdateState((prev) => ({ ...prev, status: 'checking', error: null }));
+      const next = await checkWebOrAndroidUpdate();
+      setUpdateState(next);
+      if (next.status === 'up_to_date') notify('App is up to date!');
+    }
+  }, [notify]);
+
+  const handleDownloadUpdate = useCallback(async () => {
+    if (isDesktopApp() && window.desktopUpdater) {
+      await window.desktopUpdater.downloadUpdate();
+    } else if (updateState.downloadUrl) {
+      window.open(updateState.downloadUrl, '_blank', 'noreferrer');
+    }
+  }, [updateState.downloadUrl]);
+
+  const handleInstallUpdate = useCallback(async () => {
+    if (isDesktopApp() && window.desktopUpdater) {
+      await window.desktopUpdater.installUpdate();
+    }
   }, []);
 
   useEffect(() => {
@@ -556,6 +609,49 @@ export function App() {
       />
 
       <div className="md:pl-64 pb-20 md:pb-0">
+        {/* Non-intrusive Update Banner */}
+        {(updateState.status === 'available' ||
+          updateState.status === 'downloading' ||
+          updateState.status === 'ready') &&
+          updateState.version &&
+          dismissedUpdateVer !== updateState.version && (
+            <div className="sticky top-0 z-30 px-4 py-2 bg-sky-600 dark:bg-sky-500/20 border-b border-sky-500/30 text-white dark:text-sky-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-medium">
+                {updateState.status === 'ready'
+                  ? `Update v${updateState.version} is ready to install!`
+                  : updateState.status === 'downloading'
+                    ? `Downloading update v${updateState.version}… ${updateState.percent}%`
+                    : `Daily Bible Reading v${updateState.version} is available!`}
+              </span>
+              <div className="flex items-center gap-2">
+                {updateState.status === 'ready' ? (
+                  <button
+                    type="button"
+                    onClick={handleInstallUpdate}
+                    className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold"
+                  >
+                    Restart &amp; Install
+                  </button>
+                ) : updateState.status === 'available' ? (
+                  <button
+                    type="button"
+                    onClick={handleDownloadUpdate}
+                    className="px-3 py-1 rounded-lg bg-white/20 hover:bg-white/30 dark:bg-sky-500 dark:hover:bg-sky-400 text-white font-semibold"
+                  >
+                    Update
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => setDismissedUpdateVer(updateState.version)}
+                  className="px-2 py-1 opacity-80 hover:opacity-100"
+                >
+                  Later
+                </button>
+              </div>
+            </div>
+          )}
+
         {activeView === 'dashboard' && (
           <Dashboard
             preferences={state.preferences}
@@ -642,6 +738,10 @@ export function App() {
             state={state}
             profiles={profiles}
             activeProfileId={activeProfileId}
+            updateState={updateState}
+            onCheckUpdates={handleCheckUpdates}
+            onDownloadUpdate={handleDownloadUpdate}
+            onInstallUpdate={handleInstallUpdate}
             onSelectProfile={handleSelectProfile}
             onCreateProfile={handleCreateProfile}
             onRenameProfile={handleRenameProfile}
