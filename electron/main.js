@@ -360,6 +360,14 @@ function createWindow(url) {
     return { action: 'allow' };
   });
 
+  mainWindow.webContents.on('did-create-window', (childWin) => {
+    const cleanUa = childWin.webContents
+      .getUserAgent()
+      .replace(/\s*Electron\/[^\s]+/gi, '')
+      .replace(/\s*daily-bible-reading\/[^\s]+/gi, '');
+    childWin.webContents.setUserAgent(cleanUa);
+  });
+
   mainWindow.loadURL(url);
 
   mainWindow.on('closed', () => {
@@ -461,7 +469,7 @@ app.whenReady().then(async () => {
     setupAppMenu();
     registerUpdaterIpc();
     const started = await startServer({
-      host: '127.0.0.1',
+      host: 'localhost',
       port: 0,
       dataDir,
       silent: true,
