@@ -1280,6 +1280,172 @@ app.get('/api/bible/:translation/:bookId/:chapter', async (req, res) => {
   }
 });
 
+// --- Microsoft Edge Free Neural TTS Proxy ---
+let edgeTtsLib = null;
+try {
+  edgeTtsLib = require('msedge-tts');
+} catch (err) {
+  console.warn('msedge-tts not installed; /api/tts/edge disabled:', err.message);
+}
+
+const EDGE_VOICES = [
+  { id: 'en-US-AndrewNeural', label: 'Andrew (US)', region: 'US', trait: 'Warm, rich narrator' },
+  { id: 'en-US-AvaNeural', label: 'Ava (US)', region: 'US', trait: 'Expressive, clear' },
+  { id: 'en-US-BrianNeural', label: 'Brian (US)', region: 'US', trait: 'Smooth storytelling' },
+  { id: 'en-US-EmmaNeural', label: 'Emma (US)', region: 'US', trait: 'Friendly, crisp' },
+  { id: 'en-US-GuyNeural', label: 'Guy (US)', region: 'US', trait: 'Classic deep narrator' },
+  { id: 'en-US-JennyNeural', label: 'Jenny (US)', region: 'US', trait: 'Warm, conversational' },
+  { id: 'en-US-ChristopherNeural', label: 'Christopher (US)', region: 'US', trait: 'Authoritative, steady' },
+  { id: 'en-US-EricNeural', label: 'Eric (US)', region: 'US', trait: 'Calm, measured' },
+  { id: 'en-US-SteffanNeural', label: 'Steffan (US)', region: 'US', trait: 'Mature, steady' },
+  { id: 'en-US-AriaNeural', label: 'Aria (US)', region: 'US', trait: 'Crisp, confident' },
+  { id: 'en-GB-RyanNeural', label: 'Ryan (UK)', region: 'UK', trait: 'Polished British' },
+  { id: 'en-GB-SoniaNeural', label: 'Sonia (UK)', region: 'UK', trait: 'Clear British' },
+  { id: 'en-GB-LibbyNeural', label: 'Libby (UK)', region: 'UK', trait: 'Friendly British' },
+  { id: 'en-GB-ThomasNeural', label: 'Thomas (UK)', region: 'UK', trait: 'Soft, gentle British' },
+  { id: 'en-AU-WilliamNeural', label: 'William (AU)', region: 'AU', trait: 'Relaxed, engaging' },
+  { id: 'en-AU-NatashaNeural', label: 'Natasha (AU)', region: 'AU', trait: 'Smooth, expressive' },
+];
+
+const EDGE_TTS_CACHE_MAX = 80;
+const edgeTtsCache = new Map();
+const edgeTtsInFlight = new Map();
+
+function sanitizeForEdgeTts(rawText) {
+  const t = String(rawText || '')
+    .replace(/https?:\/\/\S+/gi, ' ')
+    .replace(/\S+@\S+\.\S+/g, ' ')
+    .replace(/&amp;/gi, ' and ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&quot;/gi, '"')
+    .replace(/&apos;|&#39;/gi, "'")
+    .replace(/&lt;|&gt;/gi, ' ')
+    .replace(/[“”„‟]/g, '"')
+    .replace(/[‘’‚‛`´]/g, "'")
+    .replace(/[—–―]/g, ', ')
+    .replace(/…/g, '. ')
+    .replace(/&/g, ' and ')
+    .replace(/[^\p{L}\p{N}\s.,!?;:'"-]/gu, ' ')
+    .replace(/([.,!?;:'"-])\1{2,}/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return /[\p{L}\p{N}]/u.test(t) ? t : '';
+}
+
+function normalizeEdgeVoice(voice) {
+  const raw = String(voice || 'en-US-AndrewNeural').replace('MultilingualNeural', 'Neural');
+  return /^[a-z]{2,3}-[A-Z]{2}-[A-Za-z0-9]+Neural$/.test(raw) ? raw : 'en-US-AndrewNeural';
+}
+
+async function synthesizeEdgeOnce(cleanText, voice) {
+  const { MsEdgeTTS, OUTPUT_FORMAT } = edgeTtsLib;
+  const tts = new MsEdgeTTS();
+  let timer = null;
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      try { tts.close(); } catch (_) {}
+      reject(new Error('Edge TTS timed out after 30s'));
+    }, 30000);
+  });
+
+  const synthPromise = (async () => {
+    await tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_96KBITRATE_MONO_MP3);
+    const { audioStream } = tts.toStream(cleanText);
+    const chunks = [];
+    for await (const chunk of audioStream) {
+      chunks.push(chunk);
+    }
+    const buffer = Buffer.concat(chunks);
+    if (buffer.length < 128) {
+      throw new Error('Edge TTS returned empty audio');
+    }
+    return buffer;
+  })();
+
+  try {
+    return await Promise.race([synthPromise, timeoutPromise]);
+  } finally {
+    clearTimeout(timer);
+    try { tts.close(); } catch (_) {}
+  }
+}
+
+async function synthesizeEdgeMp3(rawText, rawVoice) {
+  if (!edgeTtsLib || !edgeTtsLib.MsEdgeTTS) {
+    throw new Error('msedge-tts is not available on this server.');
+  }
+  const cleanText = sanitizeForEdgeTts(rawText).slice(0, 2500);
+  if (!cleanText) {
+    throw new Error('No speakable text provided.');
+  }
+  const voice = normalizeEdgeVoice(rawVoice);
+  const key = `${voice}::${cleanText}`;
+
+  const cached = edgeTtsCache.get(key);
+  if (cached) {
+    edgeTtsCache.delete(key);
+    edgeTtsCache.set(key, cached);
+    return cached;
+  }
+
+  if (edgeTtsInFlight.has(key)) {
+    return edgeTtsInFlight.get(key);
+  }
+
+  const job = (async () => {
+    let lastErr = null;
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        const buffer = await synthesizeEdgeOnce(cleanText, voice);
+        if (edgeTtsCache.size >= EDGE_TTS_CACHE_MAX) {
+          const oldest = edgeTtsCache.keys().next().value;
+          if (oldest) edgeTtsCache.delete(oldest);
+        }
+        edgeTtsCache.set(key, buffer);
+        return buffer;
+      } catch (err) {
+        lastErr = err;
+        if (attempt < 2) {
+          await new Promise((r) => setTimeout(r, 500));
+        }
+      }
+    }
+    throw lastErr || new Error('Edge TTS synthesis failed.');
+  })();
+
+  edgeTtsInFlight.set(key, job);
+  try {
+    return await job;
+  } finally {
+    edgeTtsInFlight.delete(key);
+  }
+}
+
+app.get('/api/tts/voices', (_req, res) => {
+  res.json({
+    available: Boolean(edgeTtsLib && edgeTtsLib.MsEdgeTTS),
+    voices: EDGE_VOICES,
+  });
+});
+
+app.post('/api/tts/edge', async (req, res) => {
+  try {
+    const text = String(req.body?.text || '').trim();
+    const voice = String(req.body?.voice || 'en-US-AndrewNeural').trim();
+    if (!text) {
+      return res.status(400).json({ error: 'Missing text to synthesize.' });
+    }
+    const mp3 = await synthesizeEdgeMp3(text, voice);
+    res.setHeader('Content-Type', 'audio/mpeg');
+    res.setHeader('Content-Length', mp3.length);
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    return res.send(mp3);
+  } catch (err) {
+    console.error('Edge TTS proxy error:', err.message);
+    return res.status(502).json({ error: err.message || 'Unable to synthesize Edge TTS audio.' });
+  }
+});
+
 // Serve static Vite production build (includes public/manifest.json & public/icon.svg)
 const distDir = path.join(__dirname, 'dist');
 if (fs.existsSync(distDir)) {

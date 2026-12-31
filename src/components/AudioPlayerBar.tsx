@@ -10,6 +10,14 @@ import {
   X,
 } from 'lucide-react';
 import { getEsvAudioUrl } from '../services/bibleApi';
+import {
+  EDGE_VOICES,
+  getSavedEdgeVoice,
+  pickBestBrowserVoice,
+  prefetchEdgeAudio,
+  setSavedEdgeVoice,
+  synthesizeEdgeAudioUrl,
+} from '../services/edgeTts';
 import type { BibleVerse, TranslationCode } from '../types/bible';
 
 interface AudioPlayerBarProps {
@@ -48,80 +56,119 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
   canUseEsvAudio = false,
   onClose,
 }) => {
-  const isEsvStudio = translation === 'ESV';
+  const isEsvStudio = translation === 'ESV' && canUseEsvAudio;
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const ttsAudioRef = useRef<HTMLAudioElement | null>(null);
 
   const [isPlaying, setIsPlaying] = useState(false);
+  const [isPausedEdge, setIsPausedEdge] = useState(false);
   const [loadingAudio, setLoadingAudio] = useState(false);
   const [audioError, setAudioError] = useState<string | null>(null);
   const [speed, setSpeed] = useState(1);
   const [autoAdvance, setAutoAdvance] = useState(true);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
+  const [selectedVoice, setSelectedVoice] = useState<string>(() => getSavedEdgeVoice());
+  const [engineMode, setEngineMode] = useState<'edge' | 'browser'>('edge');
 
-  // TTS state
+  // TTS state & concurrency guards
   const [ttsVerseIndex, setTtsVerseIndex] = useState(0);
   const ttsPlayingRef = useRef(false);
+  const playSessionRef = useRef(0);
   const ttsRateRef = useRef(1);
   const autoAdvanceRef = useRef(true);
+  const selectedVoiceRef = useRef(selectedVoice);
+  const versesRef = useRef(verses);
+
   ttsRateRef.current = speed;
   autoAdvanceRef.current = autoAdvance;
+  selectedVoiceRef.current = selectedVoice;
+  versesRef.current = verses;
 
-  const stopTts = () => {
+  const buildVerseText = (idx: number): string => {
+    const v = versesRef.current[idx];
+    if (!v) return '';
+    return idx === 0 ? `${bookName} chapter ${chapter}. ${v.text}` : v.text;
+  };
+
+  const stopAllTts = () => {
+    playSessionRef.current += 1;
     ttsPlayingRef.current = false;
+    setIsPausedEdge(false);
+    setLoadingAudio(false);
+    if (ttsAudioRef.current) {
+      ttsAudioRef.current.pause();
+      ttsAudioRef.current.onended = null;
+      ttsAudioRef.current.onerror = null;
+    }
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // Ignore
+      }
     }
     onActiveVerseChange(null);
   };
 
   // Stop playback when chapter or translation changes or on unmount
   useEffect(() => {
-    stopTts();
+    stopAllTts();
     setIsPlaying(false);
     setAudioError(null);
     setCurrentTime(0);
     setDuration(0);
     setTtsVerseIndex(0);
+    setEngineMode('edge');
     if (audioRef.current) {
       audioRef.current.pause();
       audioRef.current.currentTime = 0;
     }
+    if (ttsAudioRef.current) {
+      ttsAudioRef.current.removeAttribute('src');
+      ttsAudioRef.current.load();
+    }
     return () => {
-      stopTts();
+      stopAllTts();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bookId, chapter, translation]);
 
-  // Apply playback speed to ESV audio
+  // Apply playback speed live to both audio elements
   useEffect(() => {
     if (audioRef.current) {
       audioRef.current.playbackRate = speed;
     }
+    if (ttsAudioRef.current) {
+      ttsAudioRef.current.playbackRate = speed;
+    }
   }, [speed]);
 
-  // Speak a verse sequence using browser TTS
-  const speakFromIndex = (startIdx: number) => {
-    if (!('speechSynthesis' in window)) {
-      setAudioError('Read-aloud is not supported in this browser.');
-      return;
-    }
-    window.speechSynthesis.cancel();
-    if (verses.length === 0 || startIdx >= verses.length) {
+  const speakBrowserFromIndex = (startIdx: number, sessionId: number) => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      setLoadingAudio(false);
       setIsPlaying(false);
       ttsPlayingRef.current = false;
+      setAudioError('Connect to the internet for Microsoft Edge voices.');
       onActiveVerseChange(null);
       return;
     }
-    ttsPlayingRef.current = true;
-    setIsPlaying(true);
-    setAudioError(null);
+
+    setEngineMode('browser');
+    setLoadingAudio(false);
+    try {
+      window.speechSynthesis.cancel();
+    } catch {
+      // Ignore
+    }
 
     const speakOne = (idx: number) => {
-      if (!ttsPlayingRef.current) return;
-      if (idx >= verses.length) {
+      if (playSessionRef.current !== sessionId || !ttsPlayingRef.current) return;
+      const list = versesRef.current;
+      if (idx >= list.length) {
         ttsPlayingRef.current = false;
         setIsPlaying(false);
+        setIsPausedEdge(false);
         onActiveVerseChange(null);
         if (autoAdvanceRef.current && hasNextChapter) {
           onChapterEnded();
@@ -129,26 +176,129 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
         return;
       }
       setTtsVerseIndex(idx);
-      const v = verses[idx];
+      const v = list[idx];
       onActiveVerseChange(v.verse);
 
-      const utter = new SpeechSynthesisUtterance(v.text);
+      const utter = new SpeechSynthesisUtterance(buildVerseText(idx));
+      const bestVoice = pickBestBrowserVoice();
+      if (bestVoice) utter.voice = bestVoice;
       utter.rate = ttsRateRef.current;
       utter.onend = () => {
-        if (ttsPlayingRef.current) {
+        if (playSessionRef.current === sessionId && ttsPlayingRef.current) {
           speakOne(idx + 1);
         }
       };
       utter.onerror = (ev) => {
         if (ev.error === 'interrupted' || ev.error === 'canceled') return;
+        if (playSessionRef.current !== sessionId) return;
         ttsPlayingRef.current = false;
         setIsPlaying(false);
         onActiveVerseChange(null);
+        setAudioError('Read-aloud paused. Tap Play to retry.');
       };
       window.speechSynthesis.speak(utter);
     };
 
     speakOne(startIdx);
+  };
+
+  const playEdgeFromIndex = async (startIdx: number, voiceOverride?: string) => {
+    const list = versesRef.current;
+    if (list.length === 0 || startIdx >= list.length) {
+      setIsPlaying(false);
+      setIsPausedEdge(false);
+      ttsPlayingRef.current = false;
+      onActiveVerseChange(null);
+      return;
+    }
+
+    const voice = voiceOverride || selectedVoiceRef.current;
+    const sessionId = ++playSessionRef.current;
+    ttsPlayingRef.current = true;
+    setIsPlaying(true);
+    setIsPausedEdge(false);
+    setAudioError(null);
+    setEngineMode('edge');
+
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // Ignore
+      }
+    }
+
+    const playOne = async (idx: number) => {
+      if (playSessionRef.current !== sessionId || !ttsPlayingRef.current) return;
+      const curList = versesRef.current;
+      if (idx >= curList.length) {
+        ttsPlayingRef.current = false;
+        setIsPlaying(false);
+        setIsPausedEdge(false);
+        onActiveVerseChange(null);
+        if (autoAdvanceRef.current && hasNextChapter) {
+          onChapterEnded();
+        }
+        return;
+      }
+
+      setTtsVerseIndex(idx);
+      const v = curList[idx];
+      onActiveVerseChange(v.verse);
+      setLoadingAudio(true);
+
+      let url: string;
+      try {
+        url = await synthesizeEdgeAudioUrl(buildVerseText(idx), voice);
+      } catch (err) {
+        if (playSessionRef.current !== sessionId || !ttsPlayingRef.current) return;
+        console.warn('Edge TTS unavailable, falling back to browser voice:', err);
+        speakBrowserFromIndex(idx, sessionId);
+        return;
+      }
+
+      if (playSessionRef.current !== sessionId || !ttsPlayingRef.current) return;
+
+      const el = ttsAudioRef.current;
+      if (!el) {
+        setLoadingAudio(false);
+        setIsPlaying(false);
+        return;
+      }
+
+      // Warm up the next verse silently while this verse plays for gapless playback
+      if (idx + 1 < curList.length) {
+        prefetchEdgeAudio(buildVerseText(idx + 1), voice);
+      }
+
+      el.src = url;
+      el.playbackRate = ttsRateRef.current;
+      el.onended = () => {
+        if (playSessionRef.current === sessionId && ttsPlayingRef.current) {
+          playOne(idx + 1);
+        }
+      };
+      el.onerror = () => {
+        if (playSessionRef.current !== sessionId || !ttsPlayingRef.current) return;
+        speakBrowserFromIndex(idx, sessionId);
+      };
+
+      try {
+        await el.play();
+        if (playSessionRef.current === sessionId) {
+          setLoadingAudio(false);
+        }
+      } catch (err) {
+        if (playSessionRef.current !== sessionId) return;
+        console.warn('Edge audio element play failed:', err);
+        setLoadingAudio(false);
+        setIsPlaying(false);
+        ttsPlayingRef.current = false;
+        setAudioError('Tap Play again to start audio.');
+      }
+    };
+
+    playOne(startIdx);
   };
 
   const handleTogglePlay = () => {
@@ -176,13 +326,42 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
       return;
     }
 
-    // TTS toggle
+    // Pause active playback cleanly
     if (isPlaying) {
-      stopTts();
-      setIsPlaying(false);
-    } else {
-      speakFromIndex(ttsVerseIndex >= verses.length ? 0 : ttsVerseIndex);
+      if (engineMode === 'edge' && ttsAudioRef.current && ttsAudioRef.current.src) {
+        ttsAudioRef.current.pause();
+        ttsPlayingRef.current = false;
+        setIsPlaying(false);
+        setIsPausedEdge(true);
+        setLoadingAudio(false);
+      } else {
+        stopAllTts();
+        setIsPlaying(false);
+      }
+      return;
     }
+
+    // Resume paused Edge verse right where it left off
+    if (
+      isPausedEdge &&
+      engineMode === 'edge' &&
+      ttsAudioRef.current &&
+      ttsAudioRef.current.src &&
+      !ttsAudioRef.current.ended
+    ) {
+      ttsPlayingRef.current = true;
+      setIsPlaying(true);
+      setIsPausedEdge(false);
+      setAudioError(null);
+      ttsAudioRef.current.playbackRate = speed;
+      ttsAudioRef.current.play().catch(() => {
+        playEdgeFromIndex(ttsVerseIndex >= verses.length ? 0 : ttsVerseIndex);
+      });
+      return;
+    }
+
+    // Fresh start from current verse
+    playEdgeFromIndex(ttsVerseIndex >= verses.length ? 0 : ttsVerseIndex);
   };
 
   const handleStop = () => {
@@ -191,10 +370,26 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
       audioRef.current.currentTime = 0;
       setCurrentTime(0);
     } else {
-      stopTts();
+      stopAllTts();
+      if (ttsAudioRef.current) {
+        ttsAudioRef.current.currentTime = 0;
+        ttsAudioRef.current.removeAttribute('src');
+        ttsAudioRef.current.load();
+      }
       setTtsVerseIndex(0);
     }
     setIsPlaying(false);
+    setAudioError(null);
+  };
+
+  const handleVoiceChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
+    const nextVoice = e.target.value;
+    setSelectedVoice(nextVoice);
+    setSavedEdgeVoice(nextVoice);
+    setIsPausedEdge(false);
+    if (isPlaying && !isEsvStudio) {
+      playEdgeFromIndex(ttsVerseIndex >= verses.length ? 0 : ttsVerseIndex, nextVoice);
+    }
   };
 
   const handleSeek = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -211,13 +406,19 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
     setSpeed(next);
   };
 
+  const activeVoiceMeta = EDGE_VOICES.find((v) => v.id === selectedVoice) ?? EDGE_VOICES[0];
+
   return (
     <div className="max-w-5xl mx-auto px-3 sm:px-6 pt-2 pb-1">
       <div className="rounded-2xl bg-slate-100 dark:bg-[#1e293b] border border-emerald-500/30 px-3.5 py-2.5 flex flex-wrap items-center gap-3 shadow-sm">
+        {/* Hidden HTML5 audio element for Microsoft Edge Neural TTS */}
+        <audio ref={ttsAudioRef} playsInline preload="auto" />
+
         {/* Hidden HTML5 audio element for ESV Studio Audio */}
         {isEsvStudio && (
           <audio
             ref={audioRef}
+            playsInline
             src={getEsvAudioUrl(bookId, chapter)}
             preload="metadata"
             onLoadStart={() => setLoadingAudio(true)}
@@ -277,7 +478,12 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
                 <Volume2 className="w-3.5 h-3.5 text-sky-500 shrink-0" />
               )}
               <span className="truncate">
-                {bookName} {chapter} · {isEsvStudio ? 'ESV Studio Audio' : `${translation} Read-Aloud`}
+                {bookName} {chapter} ·{' '}
+                {isEsvStudio
+                  ? 'ESV Studio Audio'
+                  : engineMode === 'browser' && isPlaying
+                    ? `${translation} Device Voice`
+                    : `${translation} · ${activeVoiceMeta.label}`}
               </span>
             </span>
 
@@ -329,7 +535,39 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
         </div>
 
         {/* Controls */}
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+          {!isEsvStudio && (
+            <select
+              aria-label="Select narrator voice"
+              value={selectedVoice}
+              onChange={handleVoiceChange}
+              title="Choose a free Microsoft Edge natural narrator voice"
+              className="max-w-[165px] px-2 py-1 rounded-lg text-[11px] font-semibold bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-1 focus:ring-emerald-500/50"
+            >
+              <optgroup label="United States (Natural)">
+                {EDGE_VOICES.filter((v) => v.region === 'US').map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.label} · {v.trait}
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label="United Kingdom (Natural)">
+                {EDGE_VOICES.filter((v) => v.region === 'UK').map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.label} · {v.trait}
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label="Australia (Natural)">
+                {EDGE_VOICES.filter((v) => v.region === 'AU').map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.label} · {v.trait}
+                  </option>
+                ))}
+              </optgroup>
+            </select>
+          )}
+
           <button
             type="button"
             onClick={cycleSpeed}
