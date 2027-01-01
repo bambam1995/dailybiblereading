@@ -6,6 +6,11 @@ import {
   getChapterIndex,
 } from '../data/bibleBooks';
 import { CHRONOLOGICAL_CHAPTER_REFS } from '../data/chronologicalOrder';
+import {
+  CHAPTER_TO_CHARACTER_ARC,
+  CHARACTER_CHAPTER_REFS,
+  RESOLVED_CHARACTER_ARCS,
+} from '../data/characterOrder';
 import type {
   CatchUpConfig,
   ChapterProgress,
@@ -54,6 +59,14 @@ export const READING_PLANS: ReadingPlanMeta[] = [
     shortName: 'Chronological',
     description:
       'Walk through Scripture in historical order — Job with Patriarchs, Psalms with David, Epistles with Acts.',
+    paceLabel: '~3–4 chapters/day',
+  },
+  {
+    id: 'characters',
+    name: 'Bible in a Year by Characters',
+    shortName: 'By Characters',
+    description:
+      'Walk through all 1,189 chapters in a year following 26 biblical lives — from Adam & Noah to Moses, David, Elijah, Jesus, Peter, Paul, and John.',
     paceLabel: '~3–4 chapters/day',
   },
   {
@@ -121,11 +134,22 @@ function sliceRange(refs: ChapterRef[], day: number, totalDays: number): Chapter
 
 function getOrderedPoolForPlan(plan: ReadingPlanId): ChapterRef[] {
   if (plan === 'chronological') return CHRONOLOGICAL_CHAPTER_REFS;
+  if (plan === 'characters') return CHARACTER_CHAPTER_REFS;
   if (plan === 'nt90') return NT_CHAPTER_REFS;
   if (plan === 'psalms_proverbs') {
     return ALL_CHAPTER_REFS.filter((r) => r.bookId === 'PSA' || r.bookId === 'PRO');
   }
   return ALL_CHAPTER_REFS;
+}
+
+export interface CharacterFocusInfo {
+  id: string;
+  character: string;
+  subtitle: string;
+  arcIndex: number;
+  totalArcs: number;
+  arcRead: number;
+  arcTotal: number;
 }
 
 export interface DailyAssignment {
@@ -134,6 +158,27 @@ export interface DailyAssignment {
   isPreview: boolean;
   isRebalanced?: boolean;
   label: string;
+  characterFocus?: CharacterFocusInfo;
+}
+
+function buildCharacterFocus(
+  todaysChapters: ChapterRef[],
+  allProgress: Record<string, ChapterProgress>
+): CharacterFocusInfo | undefined {
+  if (todaysChapters.length === 0) return undefined;
+  const lead = todaysChapters.find((c) => !allProgress[c.key]?.completed) ?? todaysChapters[0];
+  const arc = CHAPTER_TO_CHARACTER_ARC.get(lead.key);
+  if (!arc) return undefined;
+  const arcRead = arc.chapters.filter((c) => allProgress[c.key]?.completed).length;
+  return {
+    id: arc.id,
+    character: arc.character,
+    subtitle: arc.subtitle,
+    arcIndex: arc.arcIndex,
+    totalArcs: RESOLVED_CHARACTER_ARCS.length,
+    arcRead,
+    arcTotal: arc.chapters.length,
+  };
 }
 
 export function getReadingForDay(
@@ -195,15 +240,18 @@ export function getReadingForDay(
     const targetDuration = plan === 'nt90' ? 90 : yearlyStats.totalDays;
     const remainingDays = Math.max(1, targetDuration - effectiveDay + 1);
     const dailyCount = Math.max(1, Math.min(unread.length, Math.ceil(unread.length / remainingDays)));
+    const picks = unread.slice(0, dailyCount);
+    const characterFocus = plan === 'characters' ? buildCharacterFocus(picks, chapters) : undefined;
     return {
       dayNumber: effectiveDay,
-      chapters: unread.slice(0, dailyCount),
+      chapters: picks,
       isPreview: false,
       isRebalanced: true,
       label:
         unread.length > 0
           ? `Catch-Up Plan · ${dailyCount} chapter${dailyCount === 1 ? '' : 's'} today`
           : 'Plan Completed',
+      characterFocus,
     };
   }
 
@@ -247,6 +295,25 @@ export function getReadingForDay(
       chapters: sliceRange(CHRONOLOGICAL_CHAPTER_REFS, effectiveDay, yearlyStats.totalDays),
       isPreview,
       label: isPreview ? 'Day 1 Preview (Chronological)' : `Day ${effectiveDay} Chronological`,
+    };
+  }
+
+  // By Characters (26 biblical character arcs)
+  if (plan === 'characters') {
+    const todays = sliceRange(CHARACTER_CHAPTER_REFS, effectiveDay, yearlyStats.totalDays);
+    const characterFocus = buildCharacterFocus(todays, chapters);
+    return {
+      dayNumber: effectiveDay,
+      chapters: todays,
+      isPreview,
+      label: characterFocus
+        ? isPreview
+          ? `Day 1 Preview · ${characterFocus.character}`
+          : `Day ${effectiveDay} · ${characterFocus.character}`
+        : isPreview
+          ? 'Day 1 Preview (By Characters)'
+          : `Day ${effectiveDay} · By Characters`,
+      characterFocus,
     };
   }
 

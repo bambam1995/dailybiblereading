@@ -97,6 +97,7 @@ const VALID_PLANS: ReadingPlanId[] = [
   'blended',
   'mcheyne',
   'chronological',
+  'characters',
   'nt90',
   'psalms_proverbs',
   'custom',

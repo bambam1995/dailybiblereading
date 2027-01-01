@@ -10,6 +10,7 @@ import {
   Moon,
   Sparkles,
   Sun,
+  Users,
   X,
 } from 'lucide-react';
 import { formatReferenceRange, getBookById, parseChapterKey } from '../data/bibleBooks';
@@ -23,6 +24,7 @@ import type {
   VerseAnnotation,
 } from '../types/bible';
 import type { CloudUser } from '../services/cloudSync';
+import { CharacterJourneyModal } from './CharacterJourneyModal';
 import { FamilyCard } from './FamilyCard';
 import type { CompletionStats, StreakStats, YearlyStats } from '../utils/dateStats';
 import {
@@ -106,6 +108,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
   onOpenStudies,
 }) => {
   const [showCatchUpModal, setShowCatchUpModal] = useState(false);
+  const [showCharacterJourney, setShowCharacterJourney] = useState(false);
 
   const planMeta = getPlanMeta(preferences.plan);
   const assignedRefs = todayAssignment.chapters;
@@ -231,6 +234,34 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 Your plan begins in {yearlyStats.daysUntilStart} day
                 {yearlyStats.daysUntilStart === 1 ? '' : 's'}. You can start reading early anytime.
               </p>
+            )}
+
+            {(todayAssignment.characterFocus || preferences.plan === 'characters') && (
+              <div className="mt-3 flex flex-wrap items-center gap-2.5 text-xs">
+                {todayAssignment.characterFocus && (
+                  <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white/75 dark:bg-[#0f172a]/70 border border-slate-200/80 dark:border-slate-700/70">
+                    <Users className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                    <span className="font-semibold text-slate-900 dark:text-slate-100">
+                      {todayAssignment.characterFocus.character}
+                    </span>
+                    <span className="hidden sm:inline text-slate-500 dark:text-slate-400">
+                      · {todayAssignment.characterFocus.subtitle}
+                    </span>
+                    <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                      Arc {todayAssignment.characterFocus.arcIndex}/{todayAssignment.characterFocus.totalArcs} ·{' '}
+                      {todayAssignment.characterFocus.arcRead}/{todayAssignment.characterFocus.arcTotal} ch
+                    </span>
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowCharacterJourney(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-semibold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/25 transition-colors"
+                >
+                  <Compass className="w-3.5 h-3.5" />
+                  26 Characters
+                </button>
+              </div>
             )}
           </div>
 
@@ -588,6 +619,15 @@ export const Dashboard: React.FC<DashboardProps> = ({
             </div>
           </div>
         </div>
+      )}
+      {showCharacterJourney && (
+        <CharacterJourneyModal
+          chapters={chapters}
+          totalDays={yearlyStats.totalDays}
+          activeArcId={todayAssignment.characterFocus?.id ?? null}
+          onOpenChapter={onOpenChapter}
+          onClose={() => setShowCharacterJourney(false)}
+        />
       )}
     </div>
   );
