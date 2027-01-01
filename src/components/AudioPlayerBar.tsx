@@ -16,10 +16,11 @@ import {
   EDGE_VOICES,
   getNativePlaybackState,
   getSavedEdgeVoice,
+  hasCachedEdgeAudio,
   isNativePlaybackServiceAvailable,
   pauseNativePlayback,
   pickBestBrowserVoice,
-  prefetchEdgeAudio,
+  prefetchEdgeAudioQueue,
   resumeNativePlayback,
   setNativePlaybackSpeed,
   setNativePlaybackVoice,
@@ -502,14 +503,17 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
       setTtsVerseIndex(idx);
       const v = curList[idx];
       onActiveVerseChangeRef.current(v.verse);
-      setLoadingAudio(true);
+      const verseText = buildVerseText(idx);
+      if (!hasCachedEdgeAudio(verseText, voice)) {
+        setLoadingAudio(true);
+      }
 
       let url: string | null = null;
       let lastErr: unknown = null;
       for (let attempt = 1; attempt <= 2; attempt++) {
         if (playSessionRef.current !== sessionId || !ttsPlayingRef.current) return;
         try {
-          url = await synthesizeEdgeAudioUrl(buildVerseText(idx), voice);
+          url = await synthesizeEdgeAudioUrl(verseText, voice);
           break;
         } catch (err) {
           lastErr = err;
@@ -560,9 +564,13 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
         await el.play();
         if (playSessionRef.current === sessionId) {
           setLoadingAudio(false);
-          // Warm up the next verse only AFTER current verse starts playing
-          if (idx + 1 < curList.length) {
-            prefetchEdgeAudio(buildVerseText(idx + 1), voice);
+          // Warm up the next 2-3 verses sequentially ONLY after current verse starts playing
+          const lookaheadTexts: string[] = [];
+          for (let j = idx + 1; j < Math.min(curList.length, idx + 3); j++) {
+            lookaheadTexts.push(buildVerseText(j));
+          }
+          if (lookaheadTexts.length > 0) {
+            prefetchEdgeAudioQueue(lookaheadTexts, voice);
           }
         }
       } catch (err) {

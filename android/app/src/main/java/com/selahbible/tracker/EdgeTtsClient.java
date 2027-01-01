@@ -148,9 +148,9 @@ public final class EdgeTtsClient {
             int firstSwap = swapTerm(firstWord, firstKey, SWAP_FIRST_WORD, SWAP_FIRST_SUM, SWAP_FIRST_PROD);
             lastSwap = swapTerm(secondWord, secondKey, SWAP_SECOND_WORD, SWAP_SECOND_SUM, SWAP_SECOND_PROD);
             swapSum = swapSum + firstSwap + lastSwap;
-            mix = swapAndMultiply(mix + firstWord, MIX_FIRST_WORD);
+            mix = swapAndMultiply((mix + firstWord) * firstKey, MIX_FIRST_WORD);
             mixSum = mixSum + mix;
-            mix = swapAndMultiply(mix + secondWord, MIX_SECOND_WORD);
+            mix = swapAndMultiply((mix + secondWord) * secondKey, MIX_SECOND_WORD);
             mixSum = mixSum + mix;
         }
 
@@ -217,6 +217,22 @@ public final class EdgeTtsClient {
     public static File getCacheFile(Context context, String cleanText, String voice) throws Exception {
         String key = sha256LowerHex(voice + "::" + cleanText);
         return new File(getCacheDir(context), key + ".mp3");
+    }
+
+    @Nullable
+    public static File getCachedFileIfExists(Context context, @Nullable String rawText, @Nullable String rawVoice) {
+        try {
+            String cleanText = sanitizeForEdge(rawText);
+            if (cleanText.isEmpty()) return null;
+            String voice = normalizeVoiceId(rawVoice);
+            File cacheFile = getCacheFile(context, cleanText, voice);
+            if (cacheFile.exists() && cacheFile.length() >= MIN_MP3_BYTES) {
+                //noinspection ResultOfMethodCallIgnored
+                cacheFile.setLastModified(System.currentTimeMillis());
+                return cacheFile;
+            }
+        } catch (Exception ignored) {}
+        return null;
     }
 
     public static void deleteCachedFile(Context context, @Nullable String rawText, @Nullable String rawVoice) {

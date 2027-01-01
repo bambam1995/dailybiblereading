@@ -765,23 +765,34 @@ public class AudioPlaybackService extends Service {
         }
     }
 
-    private void schedulePrefetch(int nextIdx, long gen) {
+    private void schedulePrefetch(int startNextIdx, long gen) {
         cancelPrefetch();
-        if (nextIdx < 0 || nextIdx >= items.size()) return;
+        if (startNextIdx < 0 || startNextIdx >= items.size()) return;
         if (System.currentTimeMillis() < edgeCooldownUntilMs) return;
-        final String nextText = items.get(nextIdx).text;
         final String nextVoice = currentVoice;
-        if (nextText.isEmpty()) return;
+        final int endIdx = Math.min(items.size(), startNextIdx + 3);
+        final List<String> textsToWarm = new ArrayList<>(endIdx - startNextIdx);
+        for (int i = startNextIdx; i < endIdx; i++) {
+            textsToWarm.add(items.get(i).text);
+        }
 
         pendingPrefetchTask = prefetchExecutor.schedule(() -> {
-            if (gen != sessionGen.get()) return;
-            if (!"playing".equals(currentStatus)) return;
-            try {
-                EdgeTtsClient.synthesizeToFile(getApplicationContext(), nextText, nextVoice);
-            } catch (Exception ignored) {
-                // Silent best-effort prefetch
+            for (String nextText : textsToWarm) {
+                if (gen != sessionGen.get()) return;
+                if (!"playing".equals(currentStatus)) return;
+                if (System.currentTimeMillis() < edgeCooldownUntilMs) return;
+                if (nextText == null || nextText.isEmpty()) continue;
+                if (EdgeTtsClient.getCachedFileIfExists(getApplicationContext(), nextText, nextVoice) != null) {
+                    continue;
+                }
+                try {
+                    EdgeTtsClient.synthesizeToFile(getApplicationContext(), nextText, nextVoice);
+                } catch (Exception ignored) {
+                    // Stop rolling ahead if Microsoft Edge is temporarily unreachable
+                    return;
+                }
             }
-        }, 250L, TimeUnit.MILLISECONDS);
+        }, 50L, TimeUnit.MILLISECONDS);
     }
 
     private void playIndex(int idx, long gen) {
@@ -803,23 +814,39 @@ public class AudioPlaybackService extends Service {
         pausedDuringTts = false;
         acquireLocks(); // Refresh WakeLock timeout on each verse
 
+        // Fast path: play immediately from disk cache without flashing a loading spinner
+        File cachedFile = EdgeTtsClient.getCachedFileIfExists(
+            getApplicationContext(),
+            item.text,
+            currentVoice
+        );
+        if (cachedFile != null) {
+            consecutiveEdgeFailures = 0;
+            playMp3File(cachedFile, item, idx, gen);
+            return;
+        }
+
+        boolean tryEdge = System.currentTimeMillis() >= edgeCooldownUntilMs;
+        if (!tryEdge) {
+            // During offline TTS cooldown, transition directly without flashing a loading spinner
+            speakWithDeviceTts(item, idx, gen);
+            return;
+        }
+
         currentStatus = "loading";
         updateNotificationAndSession();
         emitState();
 
-        boolean tryEdge = System.currentTimeMillis() >= edgeCooldownUntilMs;
         File mp3File = null;
-        if (tryEdge) {
-            try {
-                mp3File = EdgeTtsClient.synthesizeToFile(getApplicationContext(), item.text, currentVoice);
-                consecutiveEdgeFailures = 0;
-            } catch (Exception ex) {
-                if (gen != sessionGen.get()) return;
-                consecutiveEdgeFailures += 1;
-                if (consecutiveEdgeFailures >= 2) {
-                    // Cool down briefly so we don't stall every verse in a dead zone, then retry Edge automatically
-                    edgeCooldownUntilMs = System.currentTimeMillis() + EDGE_COOLDOWN_MS;
-                }
+        try {
+            mp3File = EdgeTtsClient.synthesizeToFile(getApplicationContext(), item.text, currentVoice);
+            consecutiveEdgeFailures = 0;
+        } catch (Exception ex) {
+            if (gen != sessionGen.get()) return;
+            consecutiveEdgeFailures += 1;
+            if (consecutiveEdgeFailures >= 2) {
+                // Cool down briefly so we don't stall every verse in a dead zone, then retry Edge automatically
+                edgeCooldownUntilMs = System.currentTimeMillis() + EDGE_COOLDOWN_MS;
             }
         }
 

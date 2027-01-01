@@ -550,26 +550,51 @@ export async function synthesizeEdgeAudioUrl(
   return promise;
 }
 
-let prefetchTimer: ReturnType<typeof setTimeout> | null = null;
-
-export function prefetchEdgeAudio(rawText: string, voice: string = DEFAULT_EDGE_VOICE): void {
+export function hasCachedEdgeAudio(rawText: string, voice: string = DEFAULT_EDGE_VOICE): boolean {
   const cleanText = sanitizeForEdge(rawText);
-  if (!cleanText) return;
+  if (!cleanText) return false;
   const chosenVoice = normalizeVoiceId(voice);
-  const key = `${chosenVoice}::${cleanText}`;
-  if (blobUrlCache.has(key) || inFlightRequests.has(key)) return;
+  return blobUrlCache.has(`${chosenVoice}::${cleanText}`);
+}
+
+let prefetchTimer: ReturnType<typeof setTimeout> | null = null;
+let prefetchRunId = 0;
+
+export function prefetchEdgeAudioQueue(
+  rawTexts: string[],
+  voice: string = DEFAULT_EDGE_VOICE
+): void {
+  const chosenVoice = normalizeVoiceId(voice);
+  const targets = rawTexts
+    .slice(0, 3)
+    .map((t) => sanitizeForEdge(t))
+    .filter((t) => t && !blobUrlCache.has(`${chosenVoice}::${t}`));
+  if (targets.length === 0) return;
+
   if (prefetchTimer) {
     clearTimeout(prefetchTimer);
     prefetchTimer = null;
   }
-  // Delay prefetch slightly and skip if any request is already active to avoid rate-limit storms
-  prefetchTimer = setTimeout(() => {
+  const runId = ++prefetchRunId;
+  // Delay slightly and run sequentially so we never compete with active verse synthesis
+  prefetchTimer = setTimeout(async () => {
     prefetchTimer = null;
-    if (blobUrlCache.has(key) || inFlightRequests.size > 0) return;
-    synthesizeEdgeAudioUrl(rawText, chosenVoice).catch(() => {
-      // Silent best-effort prefetch
-    });
-  }, 300);
+    for (const cleanText of targets) {
+      if (runId !== prefetchRunId) return;
+      const key = `${chosenVoice}::${cleanText}`;
+      if (blobUrlCache.has(key)) continue;
+      if (inFlightRequests.size > 0) return;
+      try {
+        await synthesizeEdgeAudioUrl(cleanText, chosenVoice);
+      } catch {
+        return;
+      }
+    }
+  }, 80);
+}
+
+export function prefetchEdgeAudio(rawText: string, voice: string = DEFAULT_EDGE_VOICE): void {
+  prefetchEdgeAudioQueue([rawText], voice);
 }
 
 export function pickBestBrowserVoice(): SpeechSynthesisVoice | null {
