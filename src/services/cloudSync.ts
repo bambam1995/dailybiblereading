@@ -252,13 +252,38 @@ export function subscribeAuthState(callback: (user: CloudUser | null) => void): 
   });
 }
 
+function isUserCancelledSignInError(err: unknown): boolean {
+  const code = String((err as { code?: string })?.code ?? '').toLowerCase();
+  const msg = String(err instanceof Error ? err.message : err ?? '').toLowerCase();
+  return (
+    code === 'auth/popup-closed-by-user' ||
+    code === 'auth/cancelled-popup-request' ||
+    msg.includes('cancel') ||
+    msg.includes('dismissed') ||
+    msg.includes('12501') ||
+    /\b16:/.test(msg)
+  );
+}
+
 export async function signInWithGoogle(): Promise<CloudUser> {
   if (!auth || !isFirebaseConfigured) {
     throw new Error('Cloud sync is not configured.');
   }
 
   if (isAndroidNativeApp()) {
-    const result = await FirebaseAuthentication.signInWithGoogle();
+    let result;
+    try {
+      result = await FirebaseAuthentication.signInWithGoogle();
+    } catch (err) {
+      if (isUserCancelledSignInError(err)) {
+        throw err;
+      }
+      // Fall back to classic Google Sign-In Intent on devices lacking Credential Manager support
+      console.warn('Credential Manager sign-in failed, falling back to legacy Google Sign-In:', err);
+      result = await FirebaseAuthentication.signInWithGoogle({
+        useCredentialManager: false,
+      });
+    }
     const idToken = result.credential?.idToken;
     if (!idToken) {
       throw new Error('Google Sign-In did not return a credential token.');

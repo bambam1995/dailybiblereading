@@ -461,7 +461,15 @@ export function App() {
       notify(`Signed in as ${user.displayName || user.email || 'Google account'}`);
     } catch (err) {
       const code = (err as { code?: string })?.code || '';
-      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      const msg = (err instanceof Error ? err.message : String(err ?? '')).toLowerCase();
+      if (
+        code === 'auth/popup-closed-by-user' ||
+        code === 'auth/cancelled-popup-request' ||
+        msg.includes('cancel') ||
+        msg.includes('dismissed') ||
+        msg.includes('12501') ||
+        /\b16:/.test(msg)
+      ) {
         return;
       }
       notify(err instanceof Error ? err.message : 'Google Sign-In failed.');
