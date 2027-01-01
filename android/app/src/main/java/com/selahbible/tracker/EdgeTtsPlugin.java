@@ -1,47 +1,53 @@
 package com.selahbible.tracker;
 
 import android.util.Base64;
-import androidx.annotation.NonNull;
-import androidx.annotation.Nullable;
+import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
-import java.io.ByteArrayOutputStream;
-import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.ScheduledFuture;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
-import okhttp3.OkHttpClient;
-import okhttp3.Request;
-import okhttp3.Response;
-import okhttp3.WebSocket;
-import okhttp3.WebSocketListener;
-import okio.ByteString;
+import org.json.JSONObject;
 
 @CapacitorPlugin(name = "EdgeTts")
 public class EdgeTtsPlugin extends Plugin {
 
-    private static final byte[] AUDIO_DELIM = "Path:audio\r\n".getBytes(StandardCharsets.US_ASCII);
-    private static final OkHttpClient HTTP_CLIENT = new OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .writeTimeout(15, TimeUnit.SECONDS)
-        .callTimeout(35, TimeUnit.SECONDS)
-        .build();
-    private static final ScheduledExecutorService TIMEOUT_EXEC = Executors.newSingleThreadScheduledExecutor();
+    private final ExecutorService synthExecutor = Executors.newSingleThreadExecutor();
+
+    @Override
+    public void load() {
+        super.load();
+        AudioPlaybackService.setListener(new AudioPlaybackService.PlaybackListener() {
+            @Override
+            public void onStateChanged(AudioPlaybackService.PlaybackSnapshot snapshot) {
+                notifyListeners("playbackState", toJsObject(snapshot));
+            }
+
+            @Override
+            public void onQueueCompleted(String queueId) {
+                JSObject payload = new JSObject();
+                payload.put("queueId", queueId);
+                notifyListeners("queueCompleted", payload);
+            }
+        });
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        AudioPlaybackService.setListener(null);
+        synthExecutor.shutdownNow();
+        super.handleOnDestroy();
+    }
 
     @PluginMethod
     public void synthesize(PluginCall call) {
         String url = call.getString("url", "");
-        String origin = call.getString("origin", "chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold");
-        String userAgent = call.getString(
-            "userAgent",
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0"
-        );
+        String origin = call.getString("origin", EdgeTtsClient.EDGE_ORIGIN);
+        String userAgent = call.getString("userAgent", EdgeTtsClient.EDGE_UA);
         String configMessage = call.getString("configMessage", "");
         String ssmlMessage = call.getString("ssmlMessage", "");
 
@@ -50,121 +56,138 @@ public class EdgeTtsPlugin extends Plugin {
             return;
         }
 
-        Request request = new Request.Builder()
-            .url(url)
-            .header("Origin", origin)
-            .header("User-Agent", userAgent)
-            .build();
-
-        ByteArrayOutputStream audioOut = new ByteArrayOutputStream();
-        AtomicBoolean settled = new AtomicBoolean(false);
-        final WebSocket[] wsRef = new WebSocket[1];
-
-        ScheduledFuture<?> timeoutTask = TIMEOUT_EXEC.schedule(() -> {
-            if (settled.compareAndSet(false, true)) {
-                WebSocket ws = wsRef[0];
-                if (ws != null) {
-                    try { ws.cancel(); } catch (Exception ignored) {}
-                }
-                call.reject("Microsoft Edge TTS timed out after 30s.");
-            }
-        }, 30, TimeUnit.SECONDS);
-
-        wsRef[0] = HTTP_CLIENT.newWebSocket(request, new WebSocketListener() {
-            @Override
-            public void onOpen(@NonNull WebSocket webSocket, @NonNull Response response) {
-                try {
-                    webSocket.send(configMessage);
-                    webSocket.send(ssmlMessage);
-                } catch (Exception ex) {
-                    if (settled.compareAndSet(false, true)) {
-                        timeoutTask.cancel(false);
-                        call.reject("Failed sending Edge TTS payload: " + ex.getMessage());
-                    }
-                }
-            }
-
-            @Override
-            public void onMessage(@NonNull WebSocket webSocket, @NonNull String text) {
-                if (text.contains("Path:turn.end")) {
-                    if (settled.compareAndSet(false, true)) {
-                        timeoutTask.cancel(false);
-                        byte[] mp3 = audioOut.toByteArray();
-                        try { webSocket.close(1000, "done"); } catch (Exception ignored) {}
-                        if (mp3.length < 128) {
-                            call.reject("Edge TTS returned empty audio.");
-                            return;
-                        }
-                        JSObject ret = new JSObject();
-                        ret.put("audioBase64", Base64.encodeToString(mp3, Base64.NO_WRAP));
-                        call.resolve(ret);
-                    }
-                }
-            }
-
-            @Override
-            public void onMessage(@NonNull WebSocket webSocket, @NonNull ByteString bytes) {
-                byte[] frame = bytes.toByteArray();
-                int idx = indexOf(frame, AUDIO_DELIM);
-                if (idx >= 0) {
-                    int start = idx + AUDIO_DELIM.length;
-                    if (start < frame.length) {
-                        synchronized (audioOut) {
-                            audioOut.write(frame, start, frame.length - start);
-                        }
-                    }
-                }
-            }
-
-            @Override
-            public void onClosing(@NonNull WebSocket webSocket, int code, @NonNull String reason) {
-                if (settled.compareAndSet(false, true)) {
-                    timeoutTask.cancel(false);
-                    byte[] mp3 = audioOut.toByteArray();
-                    if (mp3.length >= 128) {
-                        JSObject ret = new JSObject();
-                        ret.put("audioBase64", Base64.encodeToString(mp3, Base64.NO_WRAP));
-                        call.resolve(ret);
-                    } else {
-                        call.reject("Edge TTS stream closed early (" + code + "): " + reason);
-                    }
-                }
-            }
-
-            @Override
-            public void onClosed(@NonNull WebSocket webSocket, int code, @NonNull String reason) {
-                if (settled.compareAndSet(false, true)) {
-                    timeoutTask.cancel(false);
-                    byte[] mp3 = audioOut.toByteArray();
-                    if (mp3.length >= 128) {
-                        JSObject ret = new JSObject();
-                        ret.put("audioBase64", Base64.encodeToString(mp3, Base64.NO_WRAP));
-                        call.resolve(ret);
-                    } else {
-                        call.reject("Edge TTS connection closed before audio completed.");
-                    }
-                }
-            }
-
-            @Override
-            public void onFailure(@NonNull WebSocket webSocket, @NonNull Throwable t, @Nullable Response response) {
-                if (settled.compareAndSet(false, true)) {
-                    timeoutTask.cancel(false);
-                    call.reject("Edge TTS network error: " + (t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName()));
-                }
+        synthExecutor.execute(() -> {
+            try {
+                byte[] mp3 = EdgeTtsClient.synthesizeRaw(url, origin, userAgent, configMessage, ssmlMessage);
+                JSObject ret = new JSObject();
+                ret.put("audioBase64", Base64.encodeToString(mp3, Base64.NO_WRAP));
+                call.resolve(ret);
+            } catch (Exception ex) {
+                call.reject(ex.getMessage() != null ? ex.getMessage() : "Microsoft Edge TTS failed.");
             }
         });
     }
 
-    private static int indexOf(byte[] haystack, byte[] needle) {
-        if (needle.length == 0 || haystack.length < needle.length) return -1;
-        outer:
-        for (int i = 0; i <= haystack.length - needle.length; i++) {
-            for (int j = 0; j < needle.length; j++) {
-                if (haystack[i + j] != needle[j]) continue outer;
-            }
-            return i;
+    @PluginMethod
+    public void startPlayback(PluginCall call) {
+        String queueId = call.getString("queueId", "");
+        String title = call.getString("title", "Selah Bible");
+        String subtitle = call.getString("subtitle", "");
+        String voice = call.getString("voice", EdgeTtsClient.DEFAULT_VOICE);
+        Double speedDouble = call.getDouble("speed", 1.0);
+        float speed = speedDouble != null ? speedDouble.floatValue() : 1.0f;
+        Integer startIdxObj = call.getInt("startIndex", 0);
+        int startIndex = startIdxObj != null ? startIdxObj : 0;
+        JSArray rawItems = call.getArray("items");
+
+        if (rawItems == null || rawItems.length() == 0) {
+            call.reject("Missing playback items.");
+            return;
         }
-        return -1;
+
+        List<AudioPlaybackService.QueueItem> items = new ArrayList<>(rawItems.length());
+        try {
+            for (int i = 0; i < rawItems.length(); i++) {
+                JSONObject obj = rawItems.getJSONObject(i);
+                String text = obj.optString("text", "");
+                int verse = obj.optInt("verse", i + 1);
+                if (!text.trim().isEmpty()) {
+                    items.add(new AudioPlaybackService.QueueItem(text, verse));
+                }
+            }
+        } catch (Exception ex) {
+            call.reject("Invalid playback items payload: " + ex.getMessage());
+            return;
+        }
+
+        if (items.isEmpty()) {
+            call.reject("No speakable items provided.");
+            return;
+        }
+
+        AudioPlaybackService.PlaybackRequest req = new AudioPlaybackService.PlaybackRequest(
+            queueId,
+            title,
+            subtitle,
+            voice,
+            speed,
+            startIndex,
+            items
+        );
+        try {
+            AudioPlaybackService.startQueue(getContext(), req);
+            JSObject ret = new JSObject();
+            ret.put("queueId", req.queueId);
+            ret.put("status", "loading");
+            ret.put("engine", "edge");
+            ret.put("error", JSONObject.NULL);
+            ret.put("voice", req.voice);
+            ret.put("index", Math.min(req.startIndex, items.size() - 1));
+            ret.put("verse", items.get(Math.min(req.startIndex, items.size() - 1)).verse);
+            ret.put("total", items.size());
+            ret.put("speed", req.speed);
+            call.resolve(ret);
+        } catch (Exception ex) {
+            call.reject("Failed to start background audio service: " + ex.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void pausePlayback(PluginCall call) {
+        AudioPlaybackService.pause(getContext());
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void resumePlayback(PluginCall call) {
+        AudioPlaybackService.resume(getContext());
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void stopPlayback(PluginCall call) {
+        AudioPlaybackService.stop(getContext());
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void setSpeed(PluginCall call) {
+        Double speedDouble = call.getDouble("speed", 1.0);
+        float speed = speedDouble != null ? speedDouble.floatValue() : 1.0f;
+        AudioPlaybackService.updateSpeed(getContext(), speed);
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void setVoice(PluginCall call) {
+        String voice = call.getString("voice", EdgeTtsClient.DEFAULT_VOICE);
+        AudioPlaybackService.updateVoice(getContext(), voice);
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void skipToIndex(PluginCall call) {
+        Integer idx = call.getInt("index", 0);
+        AudioPlaybackService.skipTo(getContext(), idx != null ? idx : 0);
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void getPlaybackState(PluginCall call) {
+        call.resolve(toJsObject(AudioPlaybackService.getCurrentSnapshot()));
+    }
+
+    private static JSObject toJsObject(AudioPlaybackService.PlaybackSnapshot snap) {
+        JSObject obj = new JSObject();
+        obj.put("queueId", snap.queueId);
+        obj.put("status", snap.status);
+        obj.put("engine", snap.engine);
+        obj.put("error", snap.error != null ? snap.error : JSONObject.NULL);
+        obj.put("voice", snap.voice);
+        obj.put("index", snap.index);
+        obj.put("verse", snap.verse);
+        obj.put("total", snap.total);
+        obj.put("speed", snap.speed);
+        return obj;
     }
 }

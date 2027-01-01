@@ -1,4 +1,4 @@
-import { Capacitor, registerPlugin } from '@capacitor/core';
+import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
 import { apiUrl } from './storage';
 
 export interface EdgeVoiceOption {
@@ -30,6 +30,33 @@ export const EDGE_VOICES: EdgeVoiceOption[] = [
   { id: 'en-AU-NatashaNeural', label: 'Natasha (AU)', region: 'AU', trait: 'Smooth, expressive' },
 ];
 
+export interface NativePlaybackItem {
+  text: string;
+  verse: number;
+}
+
+export interface NativePlaybackStartOptions {
+  queueId: string;
+  title: string;
+  subtitle: string;
+  voice: string;
+  speed: number;
+  startIndex: number;
+  items: NativePlaybackItem[];
+}
+
+export interface NativePlaybackState {
+  queueId: string;
+  status: 'idle' | 'loading' | 'playing' | 'paused' | 'error';
+  engine: 'edge' | 'device';
+  error: string | null;
+  voice: string;
+  index: number;
+  verse: number;
+  total: number;
+  speed: number;
+}
+
 interface EdgeTtsNativePlugin {
   synthesize(options: {
     url: string;
@@ -38,6 +65,22 @@ interface EdgeTtsNativePlugin {
     configMessage: string;
     ssmlMessage: string;
   }): Promise<{ audioBase64: string }>;
+  startPlayback(options: NativePlaybackStartOptions): Promise<NativePlaybackState>;
+  pausePlayback(): Promise<void>;
+  resumePlayback(): Promise<void>;
+  stopPlayback(): Promise<void>;
+  setSpeed(options: { speed: number }): Promise<void>;
+  setVoice(options: { voice: string }): Promise<void>;
+  skipToIndex(options: { index: number }): Promise<void>;
+  getPlaybackState(): Promise<NativePlaybackState>;
+  addListener(
+    eventName: 'playbackState',
+    listenerFunc: (state: NativePlaybackState) => void
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'queueCompleted',
+    listenerFunc: (payload: { queueId: string }) => void
+  ): Promise<PluginListenerHandle>;
 }
 
 const EdgeTtsNative = registerPlugin<EdgeTtsNativePlugin>('EdgeTts');
@@ -86,6 +129,160 @@ export function isNativeEdgeAvailable(): boolean {
     return Capacitor.isNativePlatform() && Capacitor.isPluginAvailable('EdgeTts');
   } catch {
     return false;
+  }
+}
+
+export function isNativePlaybackServiceAvailable(): boolean {
+  return isNativeEdgeAvailable();
+}
+
+export async function startNativePlayback(
+  options: NativePlaybackStartOptions
+): Promise<NativePlaybackState> {
+  return EdgeTtsNative.startPlayback(options);
+}
+
+export async function pauseNativePlayback(): Promise<void> {
+  try {
+    await EdgeTtsNative.pausePlayback();
+  } catch {
+    // Ignore when service is already stopped
+  }
+}
+
+export async function resumeNativePlayback(): Promise<void> {
+  try {
+    await EdgeTtsNative.resumePlayback();
+  } catch {
+    // Ignore when service is already stopped
+  }
+}
+
+export async function stopNativePlayback(): Promise<void> {
+  try {
+    await EdgeTtsNative.stopPlayback();
+  } catch {
+    // Ignore when service is already stopped
+  }
+}
+
+export async function setNativePlaybackSpeed(speed: number): Promise<void> {
+  try {
+    await EdgeTtsNative.setSpeed({ speed });
+  } catch {
+    // Ignore
+  }
+}
+
+export async function setNativePlaybackVoice(voice: string): Promise<void> {
+  try {
+    await EdgeTtsNative.setVoice({ voice });
+  } catch {
+    // Ignore
+  }
+}
+
+export async function skipNativePlaybackTo(index: number): Promise<void> {
+  try {
+    await EdgeTtsNative.skipToIndex({ index });
+  } catch {
+    // Ignore
+  }
+}
+
+export async function getNativePlaybackState(): Promise<NativePlaybackState | null> {
+  if (!isNativePlaybackServiceAvailable()) return null;
+  try {
+    return await EdgeTtsNative.getPlaybackState();
+  } catch {
+    return null;
+  }
+}
+
+export async function addNativePlaybackListeners(handlers: {
+  onState: (state: NativePlaybackState) => void;
+  onCompleted: (queueId: string) => void;
+}): Promise<() => void> {
+  if (!isNativePlaybackServiceAvailable()) {
+    return () => {};
+  }
+  const handles: PluginListenerHandle[] = [];
+  let disposed = false;
+
+  try {
+    const stateHandle = await EdgeTtsNative.addListener('playbackState', handlers.onState);
+    if (disposed) {
+      stateHandle.remove().catch(() => {});
+    } else {
+      handles.push(stateHandle);
+    }
+
+    const doneHandle = await EdgeTtsNative.addListener('queueCompleted', (payload) => {
+      if (payload?.queueId) handlers.onCompleted(payload.queueId);
+    });
+    if (disposed) {
+      doneHandle.remove().catch(() => {});
+    } else {
+      handles.push(doneHandle);
+    }
+  } catch {
+    // Ignore if plugin listeners unavailable
+  }
+
+  return () => {
+    disposed = true;
+    for (const h of handles) {
+      h.remove().catch(() => {});
+    }
+  };
+}
+
+export function updateWebMediaSession(opts: {
+  title: string;
+  artist: string;
+  album?: string;
+  playbackState?: MediaSessionPlaybackState;
+  onPlay?: () => void;
+  onPause?: () => void;
+  onStop?: () => void;
+  onNext?: () => void;
+  onPrev?: () => void;
+}): void {
+  if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+  try {
+    const ms = navigator.mediaSession;
+    if (typeof MediaMetadata !== 'undefined') {
+      ms.metadata = new MediaMetadata({
+        title: opts.title,
+        artist: opts.artist,
+        album: opts.album ?? 'Selah Bible',
+      });
+    }
+    if (opts.playbackState) {
+      ms.playbackState = opts.playbackState;
+    }
+    ms.setActionHandler('play', opts.onPlay ?? null);
+    ms.setActionHandler('pause', opts.onPause ?? null);
+    ms.setActionHandler('stop', opts.onStop ?? null);
+    ms.setActionHandler('nexttrack', opts.onNext ?? null);
+    ms.setActionHandler('previoustrack', opts.onPrev ?? null);
+  } catch {
+    // Unsupported action handler or browser quirk
+  }
+}
+
+export function clearWebMediaSession(): void {
+  if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+  try {
+    const ms = navigator.mediaSession;
+    ms.playbackState = 'none';
+    ms.setActionHandler('play', null);
+    ms.setActionHandler('pause', null);
+    ms.setActionHandler('stop', null);
+    ms.setActionHandler('nexttrack', null);
+    ms.setActionHandler('previoustrack', null);
+  } catch {
+    // Ignore
   }
 }
 
@@ -243,8 +440,9 @@ async function synthesizeNativeBlob(cleanText: string, voice: string): Promise<B
       },
     });
 
+  const retryDelays = [450, 1000, 2000];
   let lastErr: unknown = null;
-  for (let attempt = 1; attempt <= 2; attempt++) {
+  for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
     try {
       const secMsGec = await generateSecMsGec();
       const url = `${WSS_URL}?TrustedClientToken=${TRUSTED_CLIENT_TOKEN}&Sec-MS-GEC=${secMsGec}&Sec-MS-GEC-Version=2-143.0.3650.96&ConnectionId=${generateUUID()}`;
@@ -268,8 +466,8 @@ async function synthesizeNativeBlob(cleanText: string, voice: string): Promise<B
       return new Blob([bytes], { type: 'audio/mpeg' });
     } catch (err) {
       lastErr = err;
-      if (attempt < 2) {
-        await new Promise((r) => setTimeout(r, 500));
+      if (attempt < retryDelays.length) {
+        await new Promise((r) => setTimeout(r, retryDelays[attempt]));
       }
     }
   }
@@ -277,30 +475,40 @@ async function synthesizeNativeBlob(cleanText: string, voice: string): Promise<B
 }
 
 async function synthesizeViaServerBlob(cleanText: string, voice: string): Promise<Blob> {
-  const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), 20000);
-  try {
-    const res = await fetch(apiUrl('/api/tts/edge'), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text: cleanText, voice }),
-      signal: controller.signal,
-    });
-    if (!res.ok) {
-      throw new Error(`Edge TTS server returned HTTP ${res.status}`);
+  const retryDelays = [450, 1000, 2000];
+  let lastErr: unknown = null;
+  for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 20000);
+    try {
+      const res = await fetch(apiUrl('/api/tts/edge'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: cleanText, voice }),
+        signal: controller.signal,
+      });
+      if (!res.ok) {
+        throw new Error(`Edge TTS server returned HTTP ${res.status}`);
+      }
+      const ct = res.headers.get('content-type') || '';
+      if (!ct.includes('audio')) {
+        throw new Error('Edge TTS endpoint unavailable.');
+      }
+      const blob = await res.blob();
+      if (blob.size < 128) {
+        throw new Error('Edge TTS returned empty audio.');
+      }
+      return blob;
+    } catch (err) {
+      lastErr = err;
+      if (attempt < retryDelays.length) {
+        await new Promise((r) => setTimeout(r, retryDelays[attempt]));
+      }
+    } finally {
+      window.clearTimeout(timer);
     }
-    const ct = res.headers.get('content-type') || '';
-    if (!ct.includes('audio')) {
-      throw new Error('Edge TTS endpoint unavailable.');
-    }
-    const blob = await res.blob();
-    if (blob.size < 128) {
-      throw new Error('Edge TTS returned empty audio.');
-    }
-    return blob;
-  } finally {
-    window.clearTimeout(timer);
   }
+  throw lastErr instanceof Error ? lastErr : new Error('Edge TTS server request failed.');
 }
 
 export async function synthesizeEdgeAudioUrl(
@@ -342,15 +550,26 @@ export async function synthesizeEdgeAudioUrl(
   return promise;
 }
 
+let prefetchTimer: ReturnType<typeof setTimeout> | null = null;
+
 export function prefetchEdgeAudio(rawText: string, voice: string = DEFAULT_EDGE_VOICE): void {
   const cleanText = sanitizeForEdge(rawText);
   if (!cleanText) return;
   const chosenVoice = normalizeVoiceId(voice);
   const key = `${chosenVoice}::${cleanText}`;
   if (blobUrlCache.has(key) || inFlightRequests.has(key)) return;
-  synthesizeEdgeAudioUrl(rawText, chosenVoice).catch(() => {
-    // Silent best-effort prefetch
-  });
+  if (prefetchTimer) {
+    clearTimeout(prefetchTimer);
+    prefetchTimer = null;
+  }
+  // Delay prefetch slightly and skip if any request is already active to avoid rate-limit storms
+  prefetchTimer = setTimeout(() => {
+    prefetchTimer = null;
+    if (blobUrlCache.has(key) || inFlightRequests.size > 0) return;
+    synthesizeEdgeAudioUrl(rawText, chosenVoice).catch(() => {
+      // Silent best-effort prefetch
+    });
+  }, 300);
 }
 
 export function pickBestBrowserVoice(): SpeechSynthesisVoice | null {

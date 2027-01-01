@@ -45,6 +45,8 @@ type StudiesSubView = 'series' | 'chart' | 'chain';
 interface ApostolicStudiesProps {
   preferences: AppPreferences;
   activeProfileId: string;
+  studyProgress?: ApostolicStudyProgress;
+  onUpdateStudyProgress?: (next: ApostolicStudyProgress) => void;
   onOpenPassage: (bookId: string, chapter: number, verse?: number) => void;
   onLookupStrongs: (code: string) => void;
   onProgressChange?: (completedCount: number) => void;
@@ -238,6 +240,8 @@ const VersePreviewPill: React.FC<VersePreviewPillProps> = ({
 export const ApostolicStudies: React.FC<ApostolicStudiesProps> = ({
   preferences,
   activeProfileId,
+  studyProgress,
+  onUpdateStudyProgress,
   onOpenPassage,
   onLookupStrongs,
   onProgressChange,
@@ -259,25 +263,29 @@ export const ApostolicStudies: React.FC<ApostolicStudiesProps> = ({
   const [chainTopicId, setChainTopicId] = useState<string>('all');
   const [chainQuery, setChainQuery] = useState('');
 
-  // Per-profile lesson progress & notes
-  const [progress, setProgress] = useState<ApostolicStudyProgress>(() =>
+  // Per-profile lesson progress & notes (synced through AppState when provided)
+  const [localProgress, setLocalProgress] = useState<ApostolicStudyProgress>(() =>
     loadApostolicStudyProgress(activeProfileId)
   );
+  const progress = studyProgress ?? localProgress;
 
   useEffect(() => {
+    if (studyProgress) return;
     const loaded = loadApostolicStudyProgress(activeProfileId);
-    setProgress(loaded);
+    setLocalProgress(loaded);
     onProgressChange?.(Object.keys(loaded.completedLessons).length);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeProfileId]);
+  }, [activeProfileId, studyProgress]);
 
   const updateProgress = (updater: (prev: ApostolicStudyProgress) => ApostolicStudyProgress) => {
-    setProgress((prev) => {
-      const next = updater(prev);
-      saveApostolicStudyProgress(activeProfileId, next);
-      onProgressChange?.(Object.keys(next.completedLessons).length);
-      return next;
-    });
+    const next = updater(progress);
+    saveApostolicStudyProgress(activeProfileId, next);
+    if (onUpdateStudyProgress) {
+      onUpdateStudyProgress(next);
+    } else {
+      setLocalProgress(next);
+    }
+    onProgressChange?.(Object.keys(next.completedLessons).length);
   };
 
   const totalCompleted = Object.keys(progress.completedLessons).length;

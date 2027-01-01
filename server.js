@@ -145,6 +145,8 @@ function getInitialSeedState() {
     chapters: {},
     annotations: {},
     prayers: [],
+    studyProgress: { completedLessons: {}, notes: {} },
+    devotionalProgress: { readKeys: {}, notes: {} },
     lastOpened: { bookId: 'GEN', chapter: 1 },
   };
 }
@@ -189,6 +191,20 @@ function normalizeStateForDb(raw) {
     chapters: raw.chapters && typeof raw.chapters === 'object' ? raw.chapters : {},
     annotations: raw.annotations && typeof raw.annotations === 'object' ? raw.annotations : {},
     prayers: Array.isArray(raw.prayers) ? raw.prayers : [],
+    studyProgress:
+      raw.studyProgress && typeof raw.studyProgress === 'object'
+        ? {
+            completedLessons: raw.studyProgress.completedLessons || {},
+            notes: raw.studyProgress.notes || {},
+          }
+        : base.studyProgress,
+    devotionalProgress:
+      raw.devotionalProgress && typeof raw.devotionalProgress === 'object'
+        ? {
+            readKeys: raw.devotionalProgress.readKeys || {},
+            notes: raw.devotionalProgress.notes || {},
+          }
+        : base.devotionalProgress,
     lastOpened:
       raw.lastOpened && typeof raw.lastOpened === 'object' ? raw.lastOpened : base.lastOpened,
     updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : base.updatedAt,
@@ -1311,6 +1327,13 @@ const EDGE_VOICES = [
 const EDGE_TTS_CACHE_MAX = 80;
 const edgeTtsCache = new Map();
 const edgeTtsInFlight = new Map();
+let edgeTtsQueue = Promise.resolve();
+
+function enqueueEdgeSynth(fn) {
+  const run = edgeTtsQueue.then(fn, fn);
+  edgeTtsQueue = run.catch(() => {});
+  return run;
+}
 
 function sanitizeForEdgeTts(rawText) {
   const t = String(rawText || '')
@@ -1393,9 +1416,10 @@ async function synthesizeEdgeMp3(rawText, rawVoice) {
     return edgeTtsInFlight.get(key);
   }
 
-  const job = (async () => {
+  const job = enqueueEdgeSynth(async () => {
+    const retryDelays = [450, 1100];
     let lastErr = null;
-    for (let attempt = 1; attempt <= 2; attempt++) {
+    for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
       try {
         const buffer = await synthesizeEdgeOnce(cleanText, voice);
         if (edgeTtsCache.size >= EDGE_TTS_CACHE_MAX) {
@@ -1406,13 +1430,13 @@ async function synthesizeEdgeMp3(rawText, rawVoice) {
         return buffer;
       } catch (err) {
         lastErr = err;
-        if (attempt < 2) {
-          await new Promise((r) => setTimeout(r, 500));
+        if (attempt < retryDelays.length) {
+          await new Promise((r) => setTimeout(r, retryDelays[attempt]));
         }
       }
     }
     throw lastErr || new Error('Edge TTS synthesis failed.');
-  })();
+  });
 
   edgeTtsInFlight.set(key, job);
   try {

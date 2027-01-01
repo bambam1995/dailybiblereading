@@ -115,6 +115,8 @@ export function stripPrivateKeysForCloud(state: AppState): AppState {
     chapters: normalized.chapters,
     annotations: normalized.annotations,
     prayers: normalized.prayers.slice(0, 1000),
+    studyProgress: normalized.studyProgress ?? { completedLessons: {}, notes: {} },
+    devotionalProgress: normalized.devotionalProgress ?? { readKeys: {}, notes: {} },
     lastOpened: {
       bookId: normalized.lastOpened.bookId,
       chapter: normalized.lastOpened.chapter,
@@ -224,6 +226,34 @@ export function mergeAppStates(local: AppState, cloud: AppState): AppState {
     MAX_CUSTOM_HIGHLIGHTERS
   );
 
+  // Union Apostolic study progress & notes
+  const lStudy = local.studyProgress ?? { completedLessons: {}, notes: {} };
+  const cStudy = cloud.studyProgress ?? { completedLessons: {}, notes: {} };
+  const mergedStudyProgress = {
+    completedLessons: {
+      ...(preferCloudPrefs ? lStudy.completedLessons : cStudy.completedLessons),
+      ...(preferCloudPrefs ? cStudy.completedLessons : lStudy.completedLessons),
+    },
+    notes: {
+      ...(preferCloudPrefs ? lStudy.notes : cStudy.notes),
+      ...(preferCloudPrefs ? cStudy.notes : lStudy.notes),
+    },
+  };
+
+  // Union Daily Devotional read log & notes
+  const lDev = local.devotionalProgress ?? { readKeys: {}, notes: {} };
+  const cDev = cloud.devotionalProgress ?? { readKeys: {}, notes: {} };
+  const mergedDevotionalProgress = {
+    readKeys: {
+      ...(preferCloudPrefs ? lDev.readKeys : cDev.readKeys),
+      ...(preferCloudPrefs ? cDev.readKeys : lDev.readKeys),
+    },
+    notes: {
+      ...(preferCloudPrefs ? lDev.notes : cDev.notes),
+      ...(preferCloudPrefs ? cDev.notes : lDev.notes),
+    },
+  };
+
   const latestTs = new Date(Math.max(localTime, cloudTime, Date.now())).toISOString();
 
   return normalizeAppState({
@@ -238,6 +268,8 @@ export function mergeAppStates(local: AppState, cloud: AppState): AppState {
     chapters: mergedChapters,
     annotations: mergedAnnotations,
     prayers: mergedPrayers,
+    studyProgress: mergedStudyProgress,
+    devotionalProgress: mergedDevotionalProgress,
     lastOpened: chosenLastOpened,
   });
 }

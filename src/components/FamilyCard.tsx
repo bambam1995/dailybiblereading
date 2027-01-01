@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Award,
   Check,
   Copy,
   Flame,
@@ -8,6 +9,7 @@ import {
   LogOut,
   RefreshCw,
   Share2,
+  Sparkles,
   Trash2,
   UserPlus,
   Users,
@@ -15,6 +17,8 @@ import {
 } from 'lucide-react';
 import type { CloudUser } from '../services/cloudSync';
 import type {
+  FamilyCheerItem,
+  FamilyCheerKind,
   FamilyGroup,
   FamilyMemberProgress,
   FamilyPrayerItem,
@@ -30,7 +34,10 @@ interface FamilyCardProps {
   familyGroup: FamilyGroup | null;
   familyMembers: FamilyMemberProgress[];
   familyPrayers: FamilyPrayerItem[];
+  familyCheers?: FamilyCheerItem[];
   busy?: boolean;
+  onSendCheer?: (toMember: FamilyMemberProgress, kind: FamilyCheerKind, message: string) => void;
+  onDeleteCheer?: (cheerId: string) => void;
   onCreateFamily?: (familyName: string, displayName: string, color: ProfileColor) => void;
   onJoinFamily?: (code: string, displayName: string, color: ProfileColor) => void;
   onUpdateMyProfile?: (displayName: string, color: ProfileColor) => void;
@@ -56,7 +63,10 @@ export const FamilyCard: React.FC<FamilyCardProps> = ({
   familyGroup,
   familyMembers,
   familyPrayers,
+  familyCheers = [],
   busy = false,
+  onSendCheer,
+  onDeleteCheer,
   onCreateFamily,
   onJoinFamily,
   onUpdateMyProfile,
@@ -262,10 +272,101 @@ export const FamilyCard: React.FC<FamilyCardProps> = ({
                     </span>
                   </div>
                 </div>
+
+                {/* Milestone Badges & 1-Tap Encouragement */}
+                {(() => {
+                  const badges: string[] = [];
+                  if (m.chaptersRead >= 1189) badges.push('Finished Bible');
+                  else if (m.chaptersRead >= 100) badges.push('100+ Ch');
+                  if (m.streak >= 100) badges.push('100d Streak');
+                  else if (m.streak >= 30) badges.push('30d Streak');
+                  else if (m.streak >= 7) badges.push('7d Streak');
+                  if (badges.length === 0 && (isMe || !onSendCheer)) return null;
+                  return (
+                    <div className="pt-1.5 flex flex-wrap items-center justify-between gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1">
+                        {badges.map((b) => (
+                          <span
+                            key={b}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-500/25"
+                          >
+                            <Award className="w-2.5 h-2.5" />
+                            {b}
+                          </span>
+                        ))}
+                      </div>
+                      {!isMe && onSendCheer && (
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onSendCheer(m, 'cheer', `Way to go, ${m.displayName}! Keep going in the Word!`)
+                            }
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/25 transition-colors"
+                          >
+                            <Sparkles className="w-2.5 h-2.5" />
+                            Cheer
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onSendCheer(m, 'praying', `Praying for you today, ${m.displayName}!`)
+                            }
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30 hover:bg-rose-500/25 transition-colors"
+                          >
+                            <Heart className="w-2.5 h-2.5" />
+                            Praying
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
             );
           })}
         </div>
+
+        {/* Recent Family Encouragements */}
+        {familyCheers.length > 0 && (
+          <div className="pt-3 border-t border-slate-200/70 dark:border-slate-700/60 space-y-1.5">
+            <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+              Recent Encouragements
+            </div>
+            <div className="space-y-1">
+              {familyCheers.slice(0, 4).map((c) => {
+                const canDelete = c.fromUid === cloudUser.uid || isOwner;
+                return (
+                  <div
+                    key={c.id}
+                    className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-[#0f172a]/60 border border-slate-200/70 dark:border-slate-700/60 text-xs"
+                  >
+                    <span className="inline-flex items-center gap-1.5 text-slate-700 dark:text-slate-200 min-w-0">
+                      {c.kind === 'praying' ? (
+                        <Heart className="w-3 h-3 text-rose-500 shrink-0" />
+                      ) : (
+                        <Sparkles className="w-3 h-3 text-amber-500 shrink-0" />
+                      )}
+                      <span className="truncate">
+                        <strong>{c.fromName}</strong>: {c.message}
+                      </span>
+                    </span>
+                    {canDelete && onDeleteCheer && (
+                      <button
+                        type="button"
+                        onClick={() => onDeleteCheer(c.id)}
+                        aria-label="Remove encouragement"
+                        className="p-0.5 text-slate-400 hover:text-rose-500 shrink-0"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {onOpenFamilyPrayers && (
           <div className="pt-3 border-t border-slate-200/70 dark:border-slate-700/60 flex items-center justify-between gap-2 text-xs">

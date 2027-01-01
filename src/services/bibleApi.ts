@@ -1,5 +1,6 @@
 import { BIBLE_BOOKS, getBookById, chapterKey } from '../data/bibleBooks';
 import { SAMPLE_KJV_PASSAGES } from '../data/samplePassages';
+import { getOfflineChapter } from './offlineBibles';
 import { apiUrl } from './storage';
 import type {
   ApiKeyConfig,
@@ -603,10 +604,12 @@ export async function fetchChapter(
   const reference = `${bookName} ${chapter}`;
   const now = new Date().toISOString();
 
-  // 1. Instant localStorage cache hit
+  // 1. Instant localStorage or full IndexedDB offline pack hit
   if (!options?.forceRefresh) {
     const cached = getCachedChapter(translation, normalizedId, chapter);
     if (cached) return cached;
+    const offlinePack = await getOfflineChapter(translation, normalizedId, chapter);
+    if (offlinePack) return offlinePack;
   }
 
   // 2. Try backend proxy (/api/bible/...)

@@ -522,3 +522,35 @@ export function calculateShiftedStartDate(
   const daysCovered = Math.max(0, Math.round((totalRead / TOTAL_CHAPTERS) * 365));
   return addDays(todayStr, -Math.max(0, daysCovered - 1));
 }
+
+/**
+ * Resolves the exact reading assignment for a specific 1-based plan day,
+ * powering Prev/Today/Next navigation in the Daily Apostolic Devotional.
+ */
+export function getReadingForSpecificDay(
+  plan: ReadingPlanId,
+  dayNumber: number,
+  totalDays: number,
+  chapters: Record<string, ChapterProgress>,
+  lastOpened: { bookId: string; chapter: number },
+  catchUp?: CatchUpConfig,
+  referenceDateStr?: string
+): DailyAssignment {
+  const planMaxDays = plan === 'nt90' ? 90 : plan === 'psalms_proverbs' ? 31 : Math.max(1, totalDays);
+  const clampedDay = Math.max(1, Math.min(planMaxDays, Math.round(dayNumber)));
+  const dateStr = referenceDateStr || toLocalDateString();
+  const shimStats: YearlyStats = {
+    today: plan === 'psalms_proverbs' ? `${dateStr.slice(0, 8)}${String(clampedDay).padStart(2, '0')}` : dateStr,
+    startDate: dateStr,
+    endDate: dateStr,
+    totalDays: Math.max(1, totalDays),
+    dayNumber: clampedDay,
+    daysLeft: Math.max(0, totalDays - clampedDay),
+    daysUntilStart: 0,
+    daysPastEnd: 0,
+    containsLeapDay: totalDays === 366,
+    percentOfYear: (clampedDay / Math.max(1, totalDays)) * 100,
+    status: 'active',
+  };
+  return getReadingForDay(plan, shimStats, chapters, lastOpened, catchUp);
+}

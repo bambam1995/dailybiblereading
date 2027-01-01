@@ -33,10 +33,14 @@ import {
 } from './services/storage';
 import { fetchServerApiStatus, getAvailableTranslations } from './services/bibleApi';
 import type {
+  ApostolicStudyProgress,
   AppPreferences,
   AppState,
   AppView,
   ChapterProgress,
+  DevotionalProgress,
+  FamilyCheerItem,
+  FamilyCheerKind,
   FamilyGroup,
   FamilyMemberProgress,
   FamilyPrayerItem,
@@ -79,6 +83,7 @@ import {
   addFamilyPrayer,
   cancelPendingFamilyProgressSync,
   createFamilyGroup,
+  deleteFamilyCheer,
   deleteFamilyGroup,
   deleteFamilyPrayer,
   joinFamilyByCode,
@@ -86,6 +91,8 @@ import {
   regenerateFamilyInviteCode,
   removeFamilyMember,
   scheduleFamilyProgressSync,
+  sendFamilyCheer,
+  subscribeFamilyCheers,
   subscribeFamilyGroup,
   subscribeFamilyMembers,
   subscribeFamilyPrayers,
@@ -109,7 +116,7 @@ export function App() {
     nonce: number;
   } | null>(null);
   const [pendingStudyTab, setPendingStudyTab] = useState<{
-    tab: 'studies' | 'search' | 'strongs' | 'highlights' | 'notes' | 'prayers';
+    tab: 'devotional' | 'studies' | 'search' | 'strongs' | 'highlights' | 'notes' | 'prayers';
     prayerScope?: 'personal' | 'family';
     nonce: number;
   } | null>(null);
@@ -134,6 +141,7 @@ export function App() {
   const [familyGroup, setFamilyGroup] = useState<FamilyGroup | null>(null);
   const [familyMembers, setFamilyMembers] = useState<FamilyMemberProgress[]>([]);
   const [familyPrayers, setFamilyPrayers] = useState<FamilyPrayerItem[]>([]);
+  const [familyCheers, setFamilyCheers] = useState<FamilyCheerItem[]>([]);
   const [familyBusy, setFamilyBusy] = useState(false);
 
   const stateRef = useRef<AppState>(state);
@@ -147,8 +155,14 @@ export function App() {
 
   useEffect(() => {
     activeProfileIdRef.current = activeProfileId;
-    setCompletedStudiesCount(countCompletedApostolicLessons(activeProfileId));
   }, [activeProfileId]);
+
+  useEffect(() => {
+    const count = state.studyProgress
+      ? Object.keys(state.studyProgress.completedLessons).length
+      : countCompletedApostolicLessons(activeProfileId);
+    setCompletedStudiesCount(count);
+  }, [state.studyProgress, activeProfileId]);
 
   const notify = useCallback((message: string) => {
     setToast(message);
@@ -334,6 +348,7 @@ export function App() {
         setFamilyGroup(null);
         setFamilyMembers([]);
         setFamilyPrayers([]);
+        setFamilyCheers([]);
         lastPublishedFamilySigRef.current = '';
       }
     });
@@ -348,6 +363,7 @@ export function App() {
         setFamilyGroup(null);
         setFamilyMembers([]);
         setFamilyPrayers([]);
+        setFamilyCheers([]);
         lastPublishedFamilySigRef.current = '';
       }
     });
@@ -366,10 +382,12 @@ export function App() {
     });
     const unsubMembers = subscribeFamilyMembers(familyId, setFamilyMembers);
     const unsubPrayers = subscribeFamilyPrayers(familyId, setFamilyPrayers);
+    const unsubCheers = subscribeFamilyCheers(familyId, setFamilyCheers);
     return () => {
       unsubGroup();
       unsubMembers();
       unsubPrayers();
+      unsubCheers();
     };
   }, [cloudUser, familyId]);
 
@@ -729,6 +747,8 @@ export function App() {
         highlight?: HighlightColor | null;
         highlights?: HighlightColor[];
         bookmarked?: boolean;
+        note?: string | null;
+        textSnapshot?: string;
       }
     ) => {
       commitState((prev) => {
@@ -766,13 +786,26 @@ export function App() {
 
         const nextBookmarked =
           updates.bookmarked !== undefined ? updates.bookmarked : Boolean(current?.bookmarked);
+        const nextNote =
+          updates.note === null
+            ? undefined
+            : updates.note !== undefined
+              ? updates.note.trim().slice(0, 1500) || undefined
+              : current?.note;
+        const nextSnapshot =
+          updates.textSnapshot && updates.textSnapshot.trim().length > 0
+            ? updates.textSnapshot.trim().slice(0, 600)
+            : current?.textSnapshot;
+
         const nextAnnotations = { ...prev.annotations };
-        if (nextList.length === 0 && !nextBookmarked) {
+        if (nextList.length === 0 && !nextBookmarked && !nextNote) {
           delete nextAnnotations[key];
         } else {
           nextAnnotations[key] = {
             ...(nextList.length > 0 ? { highlight: nextList[0], highlights: nextList } : {}),
             bookmarked: nextBookmarked,
+            ...(nextNote ? { note: nextNote } : {}),
+            ...(nextSnapshot ? { textSnapshot: nextSnapshot } : {}),
             updatedAt: new Date().toISOString(),
           };
         }
@@ -780,6 +813,65 @@ export function App() {
       });
     },
     [commitState]
+  );
+
+  const handleUpdateStudyProgress = useCallback(
+    (next: ApostolicStudyProgress) => {
+      commitState((prev) => ({
+        ...prev,
+        studyProgress: next,
+      }));
+    },
+    [commitState]
+  );
+
+  const handleUpdateDevotionalProgress = useCallback(
+    (next: DevotionalProgress) => {
+      commitState((prev) => ({
+        ...prev,
+        devotionalProgress: next,
+      }));
+    },
+    [commitState]
+  );
+
+  const handleSendFamilyCheer = useCallback(
+    async (toMember: FamilyMemberProgress, kind: FamilyCheerKind, message: string) => {
+      if (!cloudUser || !familyGroup) return;
+      const me = familyMembers.find((m) => m.uid === cloudUser.uid);
+      try {
+        await sendFamilyCheer(
+          familyGroup.id,
+          cloudUser.uid,
+          me?.displayName || activeProfile.name || cloudUser.displayName || 'Member',
+          me?.color || activeProfile.color || 'emerald',
+          toMember.uid,
+          toMember.displayName,
+          kind,
+          message
+        );
+        notify(
+          kind === 'praying'
+            ? `Let ${toMember.displayName} know you're praying!`
+            : `Sent encouragement to ${toMember.displayName}!`
+        );
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Could not send encouragement.');
+      }
+    },
+    [cloudUser, familyGroup, familyMembers, activeProfile, notify]
+  );
+
+  const handleDeleteFamilyCheer = useCallback(
+    async (cheerId: string) => {
+      if (!familyGroup) return;
+      try {
+        await deleteFamilyCheer(familyGroup.id, cheerId);
+      } catch {
+        notify('Could not remove encouragement.');
+      }
+    },
+    [familyGroup, notify]
   );
 
   const handleOpenHighlighterManager = useCallback(
@@ -1333,6 +1425,11 @@ export function App() {
     setActiveView('study');
   }, []);
 
+  const handleOpenDevotional = useCallback(() => {
+    setPendingStudyTab({ tab: 'devotional', nonce: Date.now() });
+    setActiveView('study');
+  }, []);
+
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-[#0b0f19] text-slate-900 dark:text-slate-100 transition-colors pt-safe">
       <Navigation
@@ -1408,6 +1505,10 @@ export function App() {
             annotations={state.annotations}
             lastOpened={state.lastOpened}
             activeProfile={activeProfile}
+            activeProfileId={activeProfileId}
+            devotionalProgress={state.devotionalProgress}
+            onUpdateDevotionalProgress={handleUpdateDevotionalProgress}
+            onOpenDevotional={handleOpenDevotional}
             onOpenChapter={handleOpenChapter}
             onToggleChapter={handleToggleChapter}
             onMarkMultipleComplete={handleMarkMultipleComplete}
@@ -1421,6 +1522,9 @@ export function App() {
             familyGroup={familyGroup}
             familyMembers={familyMembers}
             familyPrayers={familyPrayers}
+            familyCheers={familyCheers}
+            onSendFamilyCheer={handleSendFamilyCheer}
+            onDeleteFamilyCheer={handleDeleteFamilyCheer}
             onOpenSettings={() => setActiveView('settings')}
             onOpenFamilyPrayers={handleOpenFamilyPrayers}
             onCopyFamilyInvite={handleCopyFamilyInvite}
@@ -1498,7 +1602,13 @@ export function App() {
             onToggleFamilyPrayerPrayed={handleToggleFamilyPrayerPrayed}
             onDeleteFamilyPrayer={handleDeleteFamilyPrayer}
             activeProfileId={activeProfileId}
+            studyProgress={state.studyProgress}
+            onUpdateStudyProgress={handleUpdateStudyProgress}
+            devotionalProgress={state.devotionalProgress}
+            onUpdateDevotionalProgress={handleUpdateDevotionalProgress}
             onStudyProgressChange={setCompletedStudiesCount}
+            yearlyStats={yearlyStats}
+            lastOpened={state.lastOpened}
           />
         )}
 

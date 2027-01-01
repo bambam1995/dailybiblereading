@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
   BookOpen,
@@ -10,13 +10,22 @@ import {
   Moon,
   Sparkles,
   Sun,
+  Sunrise,
   Users,
   X,
 } from 'lucide-react';
 import { formatReferenceRange, getBookById, parseChapterKey } from '../data/bibleBooks';
+import {
+  buildDailyDevotional,
+  loadDevotionalProgress,
+  saveDevotionalProgress,
+} from '../data/apostolicDevotionals';
 import type {
   AppPreferences,
   ChapterProgress,
+  DevotionalProgress,
+  FamilyCheerItem,
+  FamilyCheerKind,
   FamilyGroup,
   FamilyMemberProgress,
   FamilyPrayerItem,
@@ -49,6 +58,10 @@ interface DashboardProps {
   annotations: Record<string, VerseAnnotation>;
   lastOpened: { bookId: string; chapter: number };
   activeProfile: ProfileSummary;
+  activeProfileId: string;
+  devotionalProgress?: DevotionalProgress;
+  onUpdateDevotionalProgress?: (next: DevotionalProgress) => void;
+  onOpenDevotional: () => void;
   onOpenChapter: (bookId: string, chapter: number, verse?: number | null) => void;
   onToggleChapter: (bookId: string, chapter: number) => void;
   onMarkMultipleComplete: (items: { bookId: string; chapter: number }[]) => void;
@@ -62,6 +75,9 @@ interface DashboardProps {
   familyGroup?: FamilyGroup | null;
   familyMembers?: FamilyMemberProgress[];
   familyPrayers?: FamilyPrayerItem[];
+  familyCheers?: FamilyCheerItem[];
+  onSendFamilyCheer?: (toMember: FamilyMemberProgress, kind: FamilyCheerKind, message: string) => void;
+  onDeleteFamilyCheer?: (cheerId: string) => void;
   onOpenSettings?: () => void;
   onOpenFamilyPrayers?: () => void;
   onCopyFamilyInvite?: (code: string) => void;
@@ -87,6 +103,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
   annotations,
   lastOpened,
   activeProfile,
+  activeProfileId,
+  devotionalProgress,
+  onUpdateDevotionalProgress,
+  onOpenDevotional,
   onOpenChapter,
   onToggleChapter,
   onMarkMultipleComplete,
@@ -100,6 +120,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
   familyGroup = null,
   familyMembers = [],
   familyPrayers = [],
+  familyCheers = [],
+  onSendFamilyCheer,
+  onDeleteFamilyCheer,
   onOpenSettings,
   onOpenFamilyPrayers,
   onCopyFamilyInvite,
@@ -109,6 +132,38 @@ export const Dashboard: React.FC<DashboardProps> = ({
 }) => {
   const [showCatchUpModal, setShowCatchUpModal] = useState(false);
   const [showCharacterJourney, setShowCharacterJourney] = useState(false);
+  const [localDevProgress, setLocalDevProgress] = useState<DevotionalProgress>(() =>
+    loadDevotionalProgress(activeProfileId)
+  );
+  const activeDevProgress = devotionalProgress ?? localDevProgress;
+
+  useEffect(() => {
+    if (devotionalProgress) return;
+    setLocalDevProgress(loadDevotionalProgress(activeProfileId));
+  }, [activeProfileId, devotionalProgress]);
+
+  const todayDevotional = useMemo(
+    () => buildDailyDevotional(preferences.plan, todayAssignment, yearlyStats.totalDays),
+    [preferences.plan, todayAssignment, yearlyStats.totalDays]
+  );
+  const todayDevotionalDone = Boolean(activeDevProgress.readKeys[todayDevotional.key]);
+
+  const handleToggleTodayDevotional = () => {
+    const nextRead = { ...activeDevProgress.readKeys };
+    if (nextRead[todayDevotional.key]) {
+      delete nextRead[todayDevotional.key];
+    } else {
+      nextRead[todayDevotional.key] = new Date().toISOString();
+    }
+    const next: DevotionalProgress = { ...activeDevProgress, readKeys: nextRead };
+    saveDevotionalProgress(activeProfileId, next);
+    if (onUpdateDevotionalProgress) {
+      onUpdateDevotionalProgress(next);
+    } else {
+      setLocalDevProgress(next);
+    }
+    onNotify(todayDevotionalDone ? 'Devotional unmarked' : 'Daily devotional marked complete!');
+  };
 
   const planMeta = getPlanMeta(preferences.plan);
   const assignedRefs = todayAssignment.chapters;
@@ -356,6 +411,56 @@ export const Dashboard: React.FC<DashboardProps> = ({
           </div>
         )}
 
+        {/* Daily Apostolic Devotional row at the bottom of the day */}
+        <div
+          className={`mt-2.5 flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl border transition-all ${
+            todayDevotionalDone
+              ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-900 dark:text-emerald-200'
+              : 'bg-amber-500/8 dark:bg-amber-500/10 border-amber-500/30 text-slate-800 dark:text-slate-100 hover:border-amber-500/50'
+          }`}
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={handleToggleTodayDevotional}
+              aria-label={`Mark daily devotional as ${todayDevotionalDone ? 'unread' : 'complete'}`}
+              className={`w-6 h-6 rounded-lg flex items-center justify-center shrink-0 transition-all border ${
+                todayDevotionalDone
+                  ? 'bg-emerald-500 border-emerald-500 text-white'
+                  : 'bg-transparent border-amber-500/50 hover:border-amber-400'
+              }`}
+            >
+              {todayDevotionalDone && <Check className="w-3.5 h-3.5 stroke-[3]" />}
+            </button>
+            <button
+              type="button"
+              onClick={onOpenDevotional}
+              className="text-left min-w-0 group"
+            >
+              <div
+                className={`text-sm font-medium truncate flex items-center gap-1.5 group-hover:text-amber-600 dark:group-hover:text-amber-300 transition-colors ${
+                  todayDevotionalDone ? 'line-through opacity-75' : ''
+                }`}
+              >
+                <Sunrise className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                <span className="truncate">Daily Devotional · {todayDevotional.title}</span>
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                Apostolic reflection for today&rsquo;s reading · Tap to read or listen
+              </div>
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={onOpenDevotional}
+            aria-label="Open Daily Devotional"
+            className="p-1.5 rounded-lg text-amber-600/80 dark:text-amber-400/80 hover:text-amber-500 hover:bg-amber-500/10 transition-colors shrink-0"
+          >
+            <ArrowRight className="w-4 h-4" />
+          </button>
+        </div>
+
         {/* Gentle Smart Catch-Up prompt when behind pace */}
         {pace.status === 'behind' && (
           <div className="mt-4 pt-3.5 border-t border-emerald-500/20 flex flex-wrap items-center justify-between gap-2">
@@ -391,6 +496,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
           familyGroup={familyGroup}
           familyMembers={familyMembers}
           familyPrayers={familyPrayers}
+          familyCheers={familyCheers}
+          onSendCheer={onSendFamilyCheer}
+          onDeleteCheer={onDeleteFamilyCheer}
           onOpenSettings={onOpenSettings}
           onOpenFamilyPrayers={onOpenFamilyPrayers}
           onCopyInvite={onCopyFamilyInvite}

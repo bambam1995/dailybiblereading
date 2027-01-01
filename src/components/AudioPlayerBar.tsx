@@ -11,12 +11,24 @@ import {
 } from 'lucide-react';
 import { getEsvAudioUrl } from '../services/bibleApi';
 import {
+  addNativePlaybackListeners,
+  clearWebMediaSession,
   EDGE_VOICES,
+  getNativePlaybackState,
   getSavedEdgeVoice,
+  isNativePlaybackServiceAvailable,
+  pauseNativePlayback,
   pickBestBrowserVoice,
   prefetchEdgeAudio,
+  resumeNativePlayback,
+  setNativePlaybackSpeed,
+  setNativePlaybackVoice,
   setSavedEdgeVoice,
+  startNativePlayback,
+  stopNativePlayback,
   synthesizeEdgeAudioUrl,
+  updateWebMediaSession,
+  type NativePlaybackState,
 } from '../services/edgeTts';
 import type { BibleVerse, TranslationCode } from '../types/bible';
 
@@ -57,8 +69,11 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
   onClose,
 }) => {
   const isEsvStudio = translation === 'ESV' && canUseEsvAudio;
+  const useNativeAndroidService = isNativePlaybackServiceAvailable() && !isEsvStudio;
+  const queueId = `chapter:${bookId}:${chapter}:${translation}`;
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const ttsAudioRef = useRef<HTMLAudioElement | null>(null);
+  const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [isPausedEdge, setIsPausedEdge] = useState(false);
@@ -79,11 +94,70 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
   const autoAdvanceRef = useRef(true);
   const selectedVoiceRef = useRef(selectedVoice);
   const versesRef = useRef(verses);
+  const hasNextChapterRef = useRef(hasNextChapter);
+  const onChapterEndedRef = useRef(onChapterEnded);
+  const onActiveVerseChangeRef = useRef(onActiveVerseChange);
+  const queueIdRef = useRef(queueId);
+  const pendingAutoStartRef = useRef(false);
+  const prevQueueIdRef = useRef(queueId);
+  const nativeActiveRef = useRef(false);
 
   ttsRateRef.current = speed;
   autoAdvanceRef.current = autoAdvance;
   selectedVoiceRef.current = selectedVoice;
   versesRef.current = verses;
+  hasNextChapterRef.current = hasNextChapter;
+  onChapterEndedRef.current = onChapterEnded;
+  onActiveVerseChangeRef.current = onActiveVerseChange;
+  queueIdRef.current = queueId;
+
+  const releaseWakeLock = () => {
+    const wl = wakeLockRef.current;
+    wakeLockRef.current = null;
+    if (wl) {
+      wl.release().catch(() => {});
+    }
+  };
+
+  const requestWakeLock = () => {
+    if (useNativeAndroidService) return; // Native Foreground Service holds PARTIAL_WAKE_LOCK
+    try {
+      const nav = navigator as Navigator & {
+        wakeLock?: { request: (type: 'screen') => Promise<{ release: () => Promise<void> }> };
+      };
+      if (nav.wakeLock && !wakeLockRef.current) {
+        nav.wakeLock
+          .request('screen')
+          .then((sentinel) => {
+            wakeLockRef.current = sentinel;
+          })
+          .catch(() => {});
+      }
+    } catch {
+      // Unsupported browser
+    }
+  };
+
+  const applyNativeState = (s: NativePlaybackState) => {
+    const active = s.status === 'playing' || s.status === 'loading';
+    nativeActiveRef.current = active || s.status === 'paused';
+    ttsPlayingRef.current = active;
+    setIsPlaying(active);
+    setLoadingAudio(s.status === 'loading');
+    setIsPausedEdge(s.status === 'paused');
+    setEngineMode(s.engine === 'device' ? 'browser' : 'edge');
+    setTtsVerseIndex(Math.max(0, s.index));
+    if (s.status === 'error') {
+      setAudioError(s.error || `Audio paused at v${Math.max(1, s.verse)}. Tap Play to resume.`);
+    } else {
+      setAudioError(null);
+    }
+    if (s.status === 'playing' || s.status === 'loading' || s.status === 'paused') {
+      onActiveVerseChangeRef.current(s.verse > 0 ? s.verse : null);
+    } else {
+      onActiveVerseChangeRef.current(null);
+    }
+  };
 
   const buildVerseText = (idx: number): string => {
     const v = versesRef.current[idx];
@@ -91,11 +165,17 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
     return idx === 0 ? `${bookName} chapter ${chapter}. ${v.text}` : v.text;
   };
 
-  const stopAllTts = () => {
+  const stopAllTts = (stopNative = true) => {
     playSessionRef.current += 1;
     ttsPlayingRef.current = false;
     setIsPausedEdge(false);
     setLoadingAudio(false);
+    releaseWakeLock();
+    clearWebMediaSession();
+    if (useNativeAndroidService && stopNative) {
+      nativeActiveRef.current = false;
+      stopNativePlayback();
+    }
     if (ttsAudioRef.current) {
       ttsAudioRef.current.pause();
       ttsAudioRef.current.onended = null;
@@ -108,12 +188,93 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
         // Ignore
       }
     }
-    onActiveVerseChange(null);
+    onActiveVerseChangeRef.current(null);
   };
 
-  // Stop playback when chapter or translation changes or on unmount
+  // Subscribe to Android Foreground Service playback events & sync on screen wake
   useEffect(() => {
-    stopAllTts();
+    if (!useNativeAndroidService) return;
+    let active = true;
+    let removeListeners: (() => void) | null = null;
+
+    addNativePlaybackListeners({
+      onState: (s) => {
+        if (!active) return;
+        if (s.queueId === queueIdRef.current) {
+          applyNativeState(s);
+        } else if (nativeActiveRef.current) {
+          nativeActiveRef.current = false;
+          ttsPlayingRef.current = false;
+          setIsPlaying(false);
+          setLoadingAudio(false);
+          setIsPausedEdge(false);
+          onActiveVerseChangeRef.current(null);
+        }
+      },
+      onCompleted: (doneId) => {
+        if (!active || doneId !== queueIdRef.current) return;
+        nativeActiveRef.current = false;
+        ttsPlayingRef.current = false;
+        setIsPlaying(false);
+        setLoadingAudio(false);
+        setIsPausedEdge(false);
+        onActiveVerseChangeRef.current(null);
+        if (autoAdvanceRef.current && hasNextChapterRef.current) {
+          pendingAutoStartRef.current = true;
+          onChapterEndedRef.current();
+        }
+      },
+    }).then((fn) => {
+      if (active) removeListeners = fn;
+      else fn();
+    });
+
+    const syncState = () => {
+      getNativePlaybackState().then((s) => {
+        if (!active || !s) return;
+        if (s.queueId === queueIdRef.current && s.status !== 'idle') {
+          applyNativeState(s);
+        }
+      });
+    };
+    syncState();
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        syncState();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
+    return () => {
+      active = false;
+      document.removeEventListener('visibilitychange', onVisibility);
+      if (removeListeners) removeListeners();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [useNativeAndroidService]);
+
+  // Handle chapter/translation switches
+  useEffect(() => {
+    const queueChanged = prevQueueIdRef.current !== queueId;
+    prevQueueIdRef.current = queueId;
+
+    if (pendingAutoStartRef.current && queueChanged) {
+      // Wait for new chapter verses to arrive, then auto-start playback cleanly
+      setAudioError(null);
+      setCurrentTime(0);
+      setDuration(0);
+      setTtsVerseIndex(0);
+      setEngineMode('edge');
+      return;
+    }
+
+    if (useNativeAndroidService && !queueChanged) {
+      // Initial mount on Android: don't interrupt already-playing chapter from background
+      return;
+    }
+
+    stopAllTts(queueChanged || !useNativeAndroidService);
     setIsPlaying(false);
     setAudioError(null);
     setCurrentTime(0);
@@ -128,13 +289,22 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
       ttsAudioRef.current.removeAttribute('src');
       ttsAudioRef.current.load();
     }
-    return () => {
-      stopAllTts();
-    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bookId, chapter, translation]);
 
-  // Apply playback speed live to both audio elements
+  // Tear down web playback & wake lock on unmount (keep Android foreground service alive if playing)
+  useEffect(() => {
+    return () => {
+      releaseWakeLock();
+      clearWebMediaSession();
+      if (!useNativeAndroidService) {
+        stopAllTts(false);
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [useNativeAndroidService]);
+
+  // Apply playback speed live to active engine
   useEffect(() => {
     if (audioRef.current) {
       audioRef.current.playbackRate = speed;
@@ -142,15 +312,55 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
     if (ttsAudioRef.current) {
       ttsAudioRef.current.playbackRate = speed;
     }
-  }, [speed]);
+    if (useNativeAndroidService && (isPlaying || isPausedEdge)) {
+      setNativePlaybackSpeed(speed);
+    }
+  }, [speed, useNativeAndroidService, isPlaying, isPausedEdge]);
+
+  // Update web MediaSession controls on non-native platforms
+  useEffect(() => {
+    if (useNativeAndroidService || isEsvStudio) return;
+    if (!isPlaying && !isPausedEdge) return;
+    const voiceMeta = EDGE_VOICES.find((v) => v.id === selectedVoice) ?? EDGE_VOICES[0];
+    updateWebMediaSession({
+      title: `${bookName} ${chapter}`,
+      artist: `${translation} · ${voiceMeta.label}`,
+      playbackState: isPlaying ? 'playing' : 'paused',
+      onPlay: () => {
+        if (!isPlaying) handleTogglePlay();
+      },
+      onPause: () => {
+        if (isPlaying) handleTogglePlay();
+      },
+      onStop: handleStop,
+      onNext: () => {
+        if (ttsVerseIndex + 1 < versesRef.current.length) {
+          playEdgeFromIndex(ttsVerseIndex + 1);
+        }
+      },
+      onPrev: () => {
+        if (ttsVerseIndex > 0) {
+          playEdgeFromIndex(ttsVerseIndex - 1);
+        }
+      },
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [useNativeAndroidService, isEsvStudio, isPlaying, isPausedEdge, bookName, chapter, translation, selectedVoice, ttsVerseIndex]);
 
   const speakBrowserFromIndex = (startIdx: number, sessionId: number) => {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      const curVerse = versesRef.current[startIdx]?.verse ?? startIdx + 1;
       setLoadingAudio(false);
       setIsPlaying(false);
       ttsPlayingRef.current = false;
-      setAudioError('Connect to the internet for Microsoft Edge voices.');
-      onActiveVerseChange(null);
+      releaseWakeLock();
+      setTtsVerseIndex(startIdx);
+      setAudioError(
+        typeof navigator !== 'undefined' && navigator.onLine === false
+          ? 'Offline — reconnect to the internet for Edge voices.'
+          : `Voice server hiccup at v${curVerse}. Tap Play to resume.`
+      );
+      onActiveVerseChangeRef.current(curVerse);
       return;
     }
 
@@ -169,15 +379,18 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
         ttsPlayingRef.current = false;
         setIsPlaying(false);
         setIsPausedEdge(false);
-        onActiveVerseChange(null);
-        if (autoAdvanceRef.current && hasNextChapter) {
-          onChapterEnded();
+        releaseWakeLock();
+        clearWebMediaSession();
+        onActiveVerseChangeRef.current(null);
+        if (autoAdvanceRef.current && hasNextChapterRef.current) {
+          pendingAutoStartRef.current = true;
+          onChapterEndedRef.current();
         }
         return;
       }
       setTtsVerseIndex(idx);
       const v = list[idx];
-      onActiveVerseChange(v.verse);
+      onActiveVerseChangeRef.current(v.verse);
 
       const utter = new SpeechSynthesisUtterance(buildVerseText(idx));
       const bestVoice = pickBestBrowserVoice();
@@ -193,7 +406,8 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
         if (playSessionRef.current !== sessionId) return;
         ttsPlayingRef.current = false;
         setIsPlaying(false);
-        onActiveVerseChange(null);
+        releaseWakeLock();
+        onActiveVerseChangeRef.current(null);
         setAudioError('Read-aloud paused. Tap Play to retry.');
       };
       window.speechSynthesis.speak(utter);
@@ -208,17 +422,57 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
       setIsPlaying(false);
       setIsPausedEdge(false);
       ttsPlayingRef.current = false;
-      onActiveVerseChange(null);
+      releaseWakeLock();
+      onActiveVerseChangeRef.current(null);
       return;
     }
 
     const voice = voiceOverride || selectedVoiceRef.current;
+    const voiceMeta = EDGE_VOICES.find((v) => v.id === voice) ?? EDGE_VOICES[0];
+
+    // Android Foreground Service path: keeps playing seamlessly with screen locked & auto-falls back offline
+    if (useNativeAndroidService) {
+      const items = list.map((v, i) => ({
+        text: buildVerseText(i),
+        verse: v.verse,
+      }));
+      setAudioError(null);
+      setLoadingAudio(true);
+      setIsPlaying(true);
+      setIsPausedEdge(false);
+      setTtsVerseIndex(startIdx);
+      setEngineMode('edge');
+      nativeActiveRef.current = true;
+      ttsPlayingRef.current = true;
+      onActiveVerseChangeRef.current(list[startIdx]?.verse ?? null);
+      try {
+        const snap = await startNativePlayback({
+          queueId: queueIdRef.current,
+          title: `${bookName} ${chapter}`,
+          subtitle: `${translation} · ${voiceMeta.label}`,
+          voice,
+          speed: ttsRateRef.current,
+          startIndex: startIdx,
+          items,
+        });
+        applyNativeState(snap);
+      } catch {
+        setLoadingAudio(false);
+        setIsPlaying(false);
+        ttsPlayingRef.current = false;
+        nativeActiveRef.current = false;
+        setAudioError('Unable to start background audio. Tap Play to retry.');
+      }
+      return;
+    }
+
     const sessionId = ++playSessionRef.current;
     ttsPlayingRef.current = true;
     setIsPlaying(true);
     setIsPausedEdge(false);
     setAudioError(null);
     setEngineMode('edge');
+    requestWakeLock();
 
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       try {
@@ -228,31 +482,46 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
       }
     }
 
-    const playOne = async (idx: number) => {
+    const playOne = async (idx: number, hasRetriedElError = false) => {
       if (playSessionRef.current !== sessionId || !ttsPlayingRef.current) return;
       const curList = versesRef.current;
       if (idx >= curList.length) {
         ttsPlayingRef.current = false;
         setIsPlaying(false);
         setIsPausedEdge(false);
-        onActiveVerseChange(null);
-        if (autoAdvanceRef.current && hasNextChapter) {
-          onChapterEnded();
+        releaseWakeLock();
+        clearWebMediaSession();
+        onActiveVerseChangeRef.current(null);
+        if (autoAdvanceRef.current && hasNextChapterRef.current) {
+          pendingAutoStartRef.current = true;
+          onChapterEndedRef.current();
         }
         return;
       }
 
       setTtsVerseIndex(idx);
       const v = curList[idx];
-      onActiveVerseChange(v.verse);
+      onActiveVerseChangeRef.current(v.verse);
       setLoadingAudio(true);
 
-      let url: string;
-      try {
-        url = await synthesizeEdgeAudioUrl(buildVerseText(idx), voice);
-      } catch (err) {
+      let url: string | null = null;
+      let lastErr: unknown = null;
+      for (let attempt = 1; attempt <= 2; attempt++) {
         if (playSessionRef.current !== sessionId || !ttsPlayingRef.current) return;
-        console.warn('Edge TTS unavailable, falling back to browser voice:', err);
+        try {
+          url = await synthesizeEdgeAudioUrl(buildVerseText(idx), voice);
+          break;
+        } catch (err) {
+          lastErr = err;
+          if (attempt < 2) {
+            await new Promise((r) => setTimeout(r, 900));
+          }
+        }
+      }
+
+      if (!url) {
+        if (playSessionRef.current !== sessionId || !ttsPlayingRef.current) return;
+        console.warn('Edge TTS unavailable, falling back:', lastErr);
         speakBrowserFromIndex(idx, sessionId);
         return;
       }
@@ -263,12 +532,8 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
       if (!el) {
         setLoadingAudio(false);
         setIsPlaying(false);
+        releaseWakeLock();
         return;
-      }
-
-      // Warm up the next verse silently while this verse plays for gapless playback
-      if (idx + 1 < curList.length) {
-        prefetchEdgeAudio(buildVerseText(idx + 1), voice);
       }
 
       el.src = url;
@@ -280,13 +545,25 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
       };
       el.onerror = () => {
         if (playSessionRef.current !== sessionId || !ttsPlayingRef.current) return;
-        speakBrowserFromIndex(idx, sessionId);
+        if (!hasRetriedElError) {
+          window.setTimeout(() => {
+            if (playSessionRef.current === sessionId && ttsPlayingRef.current) {
+              playOne(idx, true);
+            }
+          }, 500);
+        } else {
+          speakBrowserFromIndex(idx, sessionId);
+        }
       };
 
       try {
         await el.play();
         if (playSessionRef.current === sessionId) {
           setLoadingAudio(false);
+          // Warm up the next verse only AFTER current verse starts playing
+          if (idx + 1 < curList.length) {
+            prefetchEdgeAudio(buildVerseText(idx + 1), voice);
+          }
         }
       } catch (err) {
         if (playSessionRef.current !== sessionId) return;
@@ -294,12 +571,22 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
         setLoadingAudio(false);
         setIsPlaying(false);
         ttsPlayingRef.current = false;
+        releaseWakeLock();
         setAudioError('Tap Play again to start audio.');
       }
     };
 
     playOne(startIdx);
   };
+
+  // Automatically start playback on the new chapter after auto-advance completes loading verses
+  useEffect(() => {
+    if (pendingAutoStartRef.current && verses.length > 0 && !isEsvStudio) {
+      pendingAutoStartRef.current = false;
+      playEdgeFromIndex(0);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [verses, bookId, chapter, translation, isEsvStudio]);
 
   const handleTogglePlay = () => {
     if (isEsvStudio) {
@@ -308,6 +595,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
       if (isPlaying) {
         el.pause();
         setIsPlaying(false);
+        releaseWakeLock();
       } else {
         setAudioError(null);
         setLoadingAudio(true);
@@ -316,12 +604,32 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
           .then(() => {
             setLoadingAudio(false);
             setIsPlaying(true);
+            requestWakeLock();
           })
           .catch(() => {
             setLoadingAudio(false);
             setIsPlaying(false);
             setAudioError('Unable to stream ESV audio. Try again in a moment.');
           });
+      }
+      return;
+    }
+
+    if (useNativeAndroidService) {
+      if (isPlaying) {
+        pauseNativePlayback();
+        setIsPlaying(false);
+        setIsPausedEdge(true);
+        setLoadingAudio(false);
+        ttsPlayingRef.current = false;
+      } else if (isPausedEdge && nativeActiveRef.current) {
+        resumeNativePlayback();
+        setIsPlaying(true);
+        setIsPausedEdge(false);
+        setAudioError(null);
+        ttsPlayingRef.current = true;
+      } else {
+        playEdgeFromIndex(ttsVerseIndex >= verses.length ? 0 : ttsVerseIndex);
       }
       return;
     }
@@ -334,8 +642,9 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
         setIsPlaying(false);
         setIsPausedEdge(true);
         setLoadingAudio(false);
+        releaseWakeLock();
       } else {
-        stopAllTts();
+        stopAllTts(false);
         setIsPlaying(false);
       }
       return;
@@ -353,6 +662,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
       setIsPlaying(true);
       setIsPausedEdge(false);
       setAudioError(null);
+      requestWakeLock();
       ttsAudioRef.current.playbackRate = speed;
       ttsAudioRef.current.play().catch(() => {
         playEdgeFromIndex(ttsVerseIndex >= verses.length ? 0 : ttsVerseIndex);
@@ -365,12 +675,14 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
   };
 
   const handleStop = () => {
+    pendingAutoStartRef.current = false;
     if (isEsvStudio && audioRef.current) {
       audioRef.current.pause();
       audioRef.current.currentTime = 0;
       setCurrentTime(0);
+      releaseWakeLock();
     } else {
-      stopAllTts();
+      stopAllTts(true);
       if (ttsAudioRef.current) {
         ttsAudioRef.current.currentTime = 0;
         ttsAudioRef.current.removeAttribute('src');
@@ -387,6 +699,10 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
     setSelectedVoice(nextVoice);
     setSavedEdgeVoice(nextVoice);
     setIsPausedEdge(false);
+    if (useNativeAndroidService && isPlaying && !isEsvStudio) {
+      setNativePlaybackVoice(nextVoice);
+      return;
+    }
     if (isPlaying && !isEsvStudio) {
       playEdgeFromIndex(ttsVerseIndex >= verses.length ? 0 : ttsVerseIndex, nextVoice);
     }
@@ -482,7 +798,9 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
                 {isEsvStudio
                   ? 'ESV Studio Audio'
                   : engineMode === 'browser' && isPlaying
-                    ? `${translation} Device Voice`
+                    ? useNativeAndroidService
+                      ? `${translation} · Offline Voice (auto-reconnecting)`
+                      : `${translation} Device Voice`
                     : `${translation} · ${activeVoiceMeta.label}`}
               </span>
             </span>

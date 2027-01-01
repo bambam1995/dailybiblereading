@@ -107,7 +107,21 @@ export interface VerseAnnotation {
   highlight?: HighlightColor;
   highlights?: HighlightColor[];
   bookmarked?: boolean;
+  note?: string;
+  textSnapshot?: string;
   updatedAt: string;
+}
+
+export interface ReminderConfig {
+  enabled: boolean;
+  time: string; // HH:MM (24h, e.g. '07:30')
+  eveningNudge: boolean;
+  eveningTime: string; // HH:MM (24h, e.g. '20:30')
+}
+
+export interface DevotionalProgress {
+  readKeys: Record<string, string>;
+  notes: Record<string, string>;
 }
 
 export interface ApiKeyConfig {
@@ -135,6 +149,7 @@ export interface AppPreferences {
   strongsEnabled?: boolean;
   redLettersEnabled?: boolean;
   customHighlighters?: HighlighterDefinition[];
+  reminders?: ReminderConfig;
   catchUp: CatchUpConfig;
   apiKeys: ApiKeyConfig;
 }
@@ -146,6 +161,8 @@ export interface AppState {
   chapters: Record<string, ChapterProgress>;
   annotations: Record<string, VerseAnnotation>;
   prayers: PrayerItem[];
+  studyProgress?: ApostolicStudyProgress;
+  devotionalProgress?: DevotionalProgress;
   lastOpened: {
     bookId: string;
     chapter: number;
@@ -287,6 +304,20 @@ export interface FamilyPrayerItem {
   createdAt: string;
   answeredAt?: string;
   updatedAt: string;
+}
+
+export type FamilyCheerKind = 'cheer' | 'praying' | 'milestone';
+
+export interface FamilyCheerItem {
+  id: string;
+  fromUid: string;
+  fromName: string;
+  fromColor: ProfileColor;
+  toUid: string;
+  toName: string;
+  kind: FamilyCheerKind;
+  message: string;
+  createdAt: string;
 }
 
 export type ApostolicStudyAccent = 'emerald' | 'sky' | 'amber' | 'rose' | 'indigo';

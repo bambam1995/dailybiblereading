@@ -7,17 +7,20 @@ import {
 } from '../data/highlighters';
 import type {
   ApiKeyConfig,
+  ApostolicStudyProgress,
   AppPreferences,
   AppState,
   CatchUpConfig,
   ChapterProgress,
   CompareLayout,
+  DevotionalProgress,
   FontFamily,
   FontSize,
   PrayerItem,
   ProfileColor,
   ProfileSummary,
   ReadingPlanId,
+  ReminderConfig,
   TranslationCode,
   VerseAnnotation,
 } from '../types/bible';
@@ -152,6 +155,12 @@ export function createDefaultPreferences(): AppPreferences {
     strongsEnabled: false,
     redLettersEnabled: true,
     customHighlighters: [],
+    reminders: {
+      enabled: false,
+      time: '07:30',
+      eveningNudge: false,
+      eveningTime: '20:30',
+    },
     catchUp: { mode: 'none' },
     apiKeys: createDefaultApiKeys(),
   };
@@ -165,6 +174,8 @@ export function createInitialState(): AppState {
     chapters: {},
     annotations: {},
     prayers: [],
+    studyProgress: { completedLessons: {}, notes: {} },
+    devotionalProgress: { readKeys: {}, notes: {} },
     lastOpened: { bookId: 'GEN', chapter: 1 },
   };
 }
@@ -239,10 +250,20 @@ export function normalizeAppState(raw: unknown): AppState {
         MAX_HIGHLIGHTS_PER_VERSE
       );
       const bookmarked = Boolean(entry.bookmarked);
-      if (highlights.length > 0 || bookmarked) {
+      const note =
+        typeof entry.note === 'string' && entry.note.trim().length > 0
+          ? entry.note.trim().slice(0, 1500)
+          : undefined;
+      const textSnapshot =
+        typeof entry.textSnapshot === 'string' && entry.textSnapshot.trim().length > 0
+          ? entry.textSnapshot.trim().slice(0, 600)
+          : undefined;
+      if (highlights.length > 0 || bookmarked || note) {
         annotations[key] = {
           ...(highlights.length > 0 ? { highlight: highlights[0], highlights } : {}),
           bookmarked,
+          ...(note ? { note } : {}),
+          ...(textSnapshot ? { textSnapshot } : {}),
           updatedAt:
             typeof entry.updatedAt === 'string' ? entry.updatedAt : new Date().toISOString(),
         };
@@ -288,6 +309,45 @@ export function normalizeAppState(raw: unknown): AppState {
       ? obj.lastOpened.chapter
       : 1;
 
+  const rawReminders = (rawPrefs.reminders ?? {}) as Partial<ReminderConfig>;
+  const timeRe = /^\d{2}:\d{2}$/;
+  const reminders: ReminderConfig = {
+    enabled: Boolean(rawReminders.enabled),
+    time: typeof rawReminders.time === 'string' && timeRe.test(rawReminders.time) ? rawReminders.time : '07:30',
+    eveningNudge: Boolean(rawReminders.eveningNudge),
+    eveningTime:
+      typeof rawReminders.eveningTime === 'string' && timeRe.test(rawReminders.eveningTime)
+        ? rawReminders.eveningTime
+        : '20:30',
+  };
+
+  const sanitizeStringMap = (rawMap: unknown, maxEntries: number): Record<string, string> => {
+    if (!rawMap || typeof rawMap !== 'object') return {};
+    const out: Record<string, string> = {};
+    let count = 0;
+    for (const [k, v] of Object.entries(rawMap as Record<string, unknown>)) {
+      if (typeof v !== 'string') continue;
+      const trimmedKey = k.trim();
+      if (!trimmedKey || trimmedKey.length > 100) continue;
+      out[trimmedKey] = v.slice(0, 2000);
+      count += 1;
+      if (count >= maxEntries) break;
+    }
+    return out;
+  };
+
+  const rawStudy = (obj.studyProgress ?? {}) as Partial<ApostolicStudyProgress>;
+  const studyProgress: ApostolicStudyProgress = {
+    completedLessons: sanitizeStringMap(rawStudy.completedLessons, 200),
+    notes: sanitizeStringMap(rawStudy.notes, 200),
+  };
+
+  const rawDevotional = (obj.devotionalProgress ?? {}) as Partial<DevotionalProgress>;
+  const devotionalProgress: DevotionalProgress = {
+    readKeys: sanitizeStringMap(rawDevotional.readKeys, 2000),
+    notes: sanitizeStringMap(rawDevotional.notes, 2000),
+  };
+
   return {
     version: STATE_VERSION,
     updatedAt: typeof obj.updatedAt === 'string' ? obj.updatedAt : defaults.updatedAt,
@@ -307,6 +367,7 @@ export function normalizeAppState(raw: unknown): AppState {
         sanitizeCustomHighlighters(rawPrefs.customHighlighters),
         annotations
       ),
+      reminders,
       catchUp,
       apiKeys: {
         esvApiKey: typeof rawKeys.esvApiKey === 'string' ? rawKeys.esvApiKey : '',
@@ -323,6 +384,8 @@ export function normalizeAppState(raw: unknown): AppState {
     chapters,
     annotations,
     prayers,
+    studyProgress,
+    devotionalProgress,
     lastOpened: {
       bookId: lastBook?.id ?? 'GEN',
       chapter: lastChapter,
@@ -342,8 +405,56 @@ export function loadLocalState(profileId: string = 'default'): AppState {
         localStorage.setItem(key, legacy);
       }
     }
-    if (!raw) return createInitialState();
-    return normalizeAppState(JSON.parse(raw));
+    const base = raw ? normalizeAppState(JSON.parse(raw)) : createInitialState();
+
+    // Seamlessly migrate standalone Apostolic study & devotional localStorage keys into AppState
+    let studyProgress = base.studyProgress ?? { completedLessons: {}, notes: {} };
+    if (
+      Object.keys(studyProgress.completedLessons).length === 0 &&
+      Object.keys(studyProgress.notes).length === 0
+    ) {
+      try {
+        const rawStudies = localStorage.getItem(`dbr_apostolic_studies_v1:${profileId || 'default'}`);
+        if (rawStudies) {
+          const parsed = JSON.parse(rawStudies) as Partial<ApostolicStudyProgress>;
+          if (parsed && typeof parsed === 'object') {
+            studyProgress = {
+              completedLessons: parsed.completedLessons && typeof parsed.completedLessons === 'object' ? parsed.completedLessons : {},
+              notes: parsed.notes && typeof parsed.notes === 'object' ? parsed.notes : {},
+            };
+          }
+        }
+      } catch {
+        // Ignore
+      }
+    }
+
+    let devotionalProgress = base.devotionalProgress ?? { readKeys: {}, notes: {} };
+    if (
+      Object.keys(devotionalProgress.readKeys).length === 0 &&
+      Object.keys(devotionalProgress.notes).length === 0
+    ) {
+      try {
+        const rawDev = localStorage.getItem(`dbr_devotional_log_v1:${profileId || 'default'}`);
+        if (rawDev) {
+          const parsed = JSON.parse(rawDev) as Partial<DevotionalProgress>;
+          if (parsed && typeof parsed === 'object') {
+            devotionalProgress = {
+              readKeys: parsed.readKeys && typeof parsed.readKeys === 'object' ? parsed.readKeys : {},
+              notes: parsed.notes && typeof parsed.notes === 'object' ? parsed.notes : {},
+            };
+          }
+        }
+      } catch {
+        // Ignore
+      }
+    }
+
+    return {
+      ...base,
+      studyProgress,
+      devotionalProgress,
+    };
   } catch {
     return createInitialState();
   }

@@ -12,6 +12,8 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import type {
+  FamilyCheerItem,
+  FamilyCheerKind,
   FamilyGroup,
   FamilyMemberProgress,
   FamilyPrayerItem,
@@ -697,6 +699,72 @@ export function subscribeFamilyPrayers(
     },
     (err) => {
       console.error('Family prayers listener error:', err);
+      onError?.(err);
+    }
+  );
+}
+
+export async function sendFamilyCheer(
+  familyId: string,
+  fromUid: string,
+  fromName: string,
+  fromColor: ProfileColor,
+  toUid: string,
+  toName: string,
+  kind: FamilyCheerKind,
+  message: string
+): Promise<FamilyCheerItem> {
+  if (!db || !familyId || !fromUid || !toUid) {
+    throw new Error('Join a family group first to send encouragement.');
+  }
+  const id = generateId('chr');
+  const item: FamilyCheerItem = {
+    id,
+    fromUid,
+    fromName: sanitizeDisplayName(fromName),
+    fromColor,
+    toUid,
+    toName: sanitizeDisplayName(toName),
+    kind,
+    message: String(message || 'Keep going in the Word!').trim().slice(0, 160),
+    createdAt: new Date().toISOString(),
+  };
+  await withTimeout(
+    setDoc(doc(db, 'families', familyId, 'cheers', id), item),
+    FAMILY_TIMEOUT_MS,
+    'Sending encouragement'
+  );
+  return item;
+}
+
+export async function deleteFamilyCheer(familyId: string, cheerId: string): Promise<void> {
+  if (!db || !familyId || !cheerId) return;
+  await withTimeout(
+    deleteDoc(doc(db, 'families', familyId, 'cheers', cheerId)),
+    FAMILY_TIMEOUT_MS,
+    'Removing encouragement'
+  );
+}
+
+export function subscribeFamilyCheers(
+  familyId: string,
+  onCheers: (cheers: FamilyCheerItem[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  if (!db || !familyId) {
+    onCheers([]);
+    return () => {};
+  }
+  return onSnapshot(
+    collection(db, 'families', familyId, 'cheers'),
+    (snap) => {
+      const list = snap.docs
+        .map((d) => d.data() as FamilyCheerItem)
+        .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+      onCheers(list);
+    },
+    (err) => {
+      console.error('Family cheers listener error:', err);
       onError?.(err);
     }
   );

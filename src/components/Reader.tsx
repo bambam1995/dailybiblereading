@@ -19,6 +19,7 @@ import {
   RefreshCw,
   Search,
   Settings as SettingsIcon,
+  StickyNote,
   Type,
   WifiOff,
   X,
@@ -84,6 +85,8 @@ interface ReaderProps {
       highlight?: HighlightColor | null;
       highlights?: HighlightColor[];
       bookmarked?: boolean;
+      note?: string | null;
+      textSnapshot?: string;
     }
   ) => void;
   onOpenHighlighterManager: (applyToVerseKey?: string | null, applyTargetLabel?: string | null) => void;
@@ -144,6 +147,8 @@ export const Reader: React.FC<ReaderProps> = ({
   const [loadingSecondary, setLoadingSecondary] = useState(false);
   const [selectedVerse, setSelectedVerse] = useState<number | null>(null);
   const [showCrossRefsFor, setShowCrossRefsFor] = useState<number | null>(null);
+  const [editingNoteVerse, setEditingNoteVerse] = useState<number | null>(null);
+  const [noteDraft, setNoteDraft] = useState('');
   const [showTypeMenu, setShowTypeMenu] = useState(false);
   const [showAudio, setShowAudio] = useState(false);
   const [activeSpokenVerse, setActiveSpokenVerse] = useState<number | null>(null);
@@ -496,7 +501,10 @@ export const Reader: React.FC<ReaderProps> = ({
                   setSelectedVerse(isSelected ? null : v.verse);
                   setShowAllHighlighters(false);
                   setHlSearch('');
-                  if (isSelected) setShowCrossRefsFor(null);
+                  if (isSelected) {
+                    setShowCrossRefsFor(null);
+                    setEditingNoteVerse(null);
+                  }
                 } : undefined}
                 style={hlStyle}
                 className={`transition-all ${allowActions ? 'cursor-pointer hover:bg-slate-100/80 dark:hover:bg-slate-800/45 rounded-lg px-2 py-0.5 -mx-2' : ''} ${
@@ -596,6 +604,12 @@ export const Reader: React.FC<ReaderProps> = ({
                     ))}
                   </span>
                 )}
+                {ann?.note && (
+                  <StickyNote
+                    className="w-3.5 h-3.5 inline-block ml-1.5 -mt-0.5 text-amber-500"
+                    aria-label="Has verse note"
+                  />
+                )}
                 {ann?.bookmarked && (
                   <Bookmark className="w-3.5 h-3.5 inline-block ml-1.5 -mt-0.5 text-sky-500 fill-sky-500" />
                 )}
@@ -633,7 +647,10 @@ export const Reader: React.FC<ReaderProps> = ({
                                   key={hl.id}
                                   type="button"
                                   onClick={() =>
-                                    onSetVerseAnnotation(vKey, { toggleHighlight: hl.id })
+                                    onSetVerseAnnotation(vKey, {
+                                      toggleHighlight: hl.id,
+                                      textSnapshot: v.text,
+                                    })
                                   }
                                   title={`${isActive ? 'Remove' : 'Add'} ${labelText} highlight`}
                                   aria-label={`Toggle ${labelText} highlight on verse ${v.verse}`}
@@ -723,7 +740,12 @@ export const Reader: React.FC<ReaderProps> = ({
                     <div className="w-px h-4 bg-slate-200 dark:bg-slate-700 mx-0.5" />
                     <button
                       type="button"
-                      onClick={() => onSetVerseAnnotation(vKey, { bookmarked: !ann?.bookmarked })}
+                      onClick={() =>
+                        onSetVerseAnnotation(vKey, {
+                          bookmarked: !ann?.bookmarked,
+                          textSnapshot: v.text,
+                        })
+                      }
                       className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg font-medium transition-colors ${
                         ann?.bookmarked
                           ? 'bg-sky-500/15 text-sky-600 dark:text-sky-400'
@@ -732,6 +754,25 @@ export const Reader: React.FC<ReaderProps> = ({
                     >
                       <Bookmark className={`w-3.5 h-3.5 ${ann?.bookmarked ? 'fill-current' : ''}`} />
                       {ann?.bookmarked ? 'Saved' : 'Save'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (editingNoteVerse === v.verse) {
+                          setEditingNoteVerse(null);
+                        } else {
+                          setEditingNoteVerse(v.verse);
+                          setNoteDraft(ann?.note ?? '');
+                        }
+                      }}
+                      className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg font-medium transition-colors ${
+                        editingNoteVerse === v.verse || ann?.note
+                          ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                          : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      <StickyNote className="w-3.5 h-3.5" />
+                      {ann?.note ? 'Edit Note' : 'Note'}
                     </button>
                     <button
                       type="button"
@@ -807,6 +848,62 @@ export const Reader: React.FC<ReaderProps> = ({
                       Word Study
                     </button>
                   </div>
+
+                  {/* Inline Per-Verse Note Editor */}
+                  {editingNoteVerse === v.verse && (
+                    <div className="p-3 rounded-xl bg-white dark:bg-[#1e293b] border border-amber-500/35 space-y-2 shadow-lg max-w-xl">
+                      <div className="text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                        Verse Note — {book.shortName} {chapter}:{v.verse}
+                      </div>
+                      <textarea
+                        rows={3}
+                        autoFocus
+                        value={noteDraft}
+                        onChange={(e) => setNoteDraft(e.target.value)}
+                        placeholder="Write a personal note, insight, or cross-thought for this verse..."
+                        className="w-full px-3 py-2 rounded-lg text-xs bg-slate-50 dark:bg-[#0f172a] border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-500/40 resize-none"
+                      />
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onSetVerseAnnotation(vKey, {
+                                note: noteDraft.trim() || null,
+                                textSnapshot: v.text,
+                              });
+                              setEditingNoteVerse(null);
+                              onNotify(noteDraft.trim() ? 'Verse note saved' : 'Verse note cleared');
+                            }}
+                            className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white"
+                          >
+                            Save Note
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingNoteVerse(null)}
+                            className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                        {ann?.note && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onSetVerseAnnotation(vKey, { note: null });
+                              setNoteDraft('');
+                              setEditingNoteVerse(null);
+                              onNotify('Verse note cleared');
+                            }}
+                            className="px-2 py-1 rounded-lg text-[11px] font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-500/10"
+                          >
+                            Clear
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
 
                   {/* Searchable Expanded Highlighter Picker (for 9+ highlighters) */}
                   {showAllHighlighters && allHighlighters.length > QUICK_HL_LIMIT && (
