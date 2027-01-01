@@ -48,12 +48,22 @@ export interface NativePlaybackStartOptions {
 export interface NativePlaybackState {
   queueId: string;
   status: 'idle' | 'loading' | 'playing' | 'paused' | 'error';
-  engine: 'edge' | 'device';
+  engine: 'edge' | 'device' | 'url';
   error: string | null;
   voice: string;
   index: number;
   verse: number;
   total: number;
+  speed: number;
+  currentTimeSec?: number;
+  durationSec?: number;
+}
+
+export interface NativeUrlPlaybackStartOptions {
+  queueId: string;
+  title: string;
+  subtitle: string;
+  url: string;
   speed: number;
 }
 
@@ -66,6 +76,8 @@ interface EdgeTtsNativePlugin {
     ssmlMessage: string;
   }): Promise<{ audioBase64: string }>;
   startPlayback(options: NativePlaybackStartOptions): Promise<NativePlaybackState>;
+  startUrlPlayback(options: NativeUrlPlaybackStartOptions): Promise<NativePlaybackState>;
+  seekPlayback(options: { positionSec: number }): Promise<void>;
   pausePlayback(): Promise<void>;
   resumePlayback(): Promise<void>;
   stopPlayback(): Promise<void>;
@@ -140,6 +152,20 @@ export async function startNativePlayback(
   options: NativePlaybackStartOptions
 ): Promise<NativePlaybackState> {
   return EdgeTtsNative.startPlayback(options);
+}
+
+export async function startNativeUrlPlayback(
+  options: NativeUrlPlaybackStartOptions
+): Promise<NativePlaybackState> {
+  return EdgeTtsNative.startUrlPlayback(options);
+}
+
+export async function seekNativePlayback(positionSec: number): Promise<void> {
+  try {
+    await EdgeTtsNative.seekPlayback({ positionSec });
+  } catch {
+    // Ignore when service is already stopped
+  }
 }
 
 export async function pauseNativePlayback(): Promise<void> {

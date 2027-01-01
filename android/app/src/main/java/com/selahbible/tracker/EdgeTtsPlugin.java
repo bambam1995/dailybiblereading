@@ -133,6 +133,55 @@ public class EdgeTtsPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void startUrlPlayback(PluginCall call) {
+        String queueId = call.getString("queueId", "");
+        String title = call.getString("title", "Selah Bible");
+        String subtitle = call.getString("subtitle", "ESV Studio Audio");
+        String url = call.getString("url", "");
+        Double speedDouble = call.getDouble("speed", 1.0);
+        float speed = speedDouble != null ? speedDouble.floatValue() : 1.0f;
+
+        if (url == null || url.trim().isEmpty()) {
+            call.reject("Missing audio stream URL.");
+            return;
+        }
+
+        AudioPlaybackService.UrlPlaybackRequest req = new AudioPlaybackService.UrlPlaybackRequest(
+            queueId,
+            title,
+            subtitle,
+            url.trim(),
+            speed
+        );
+        try {
+            AudioPlaybackService.startUrlStream(getContext(), req);
+            JSObject ret = new JSObject();
+            ret.put("queueId", req.queueId);
+            ret.put("status", "loading");
+            ret.put("engine", "url");
+            ret.put("error", JSONObject.NULL);
+            ret.put("voice", EdgeTtsClient.DEFAULT_VOICE);
+            ret.put("index", 0);
+            ret.put("verse", 0);
+            ret.put("total", 0);
+            ret.put("speed", req.speed);
+            ret.put("currentTimeSec", 0.0);
+            ret.put("durationSec", 0.0);
+            call.resolve(ret);
+        } catch (Exception ex) {
+            call.reject("Failed to start ESV background audio: " + ex.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void seekPlayback(PluginCall call) {
+        Double posSec = call.getDouble("positionSec", 0.0);
+        int posMs = posSec != null ? (int) Math.max(0, Math.round(posSec * 1000.0)) : 0;
+        AudioPlaybackService.seekTo(getContext(), posMs);
+        call.resolve();
+    }
+
+    @PluginMethod
     public void pausePlayback(PluginCall call) {
         AudioPlaybackService.pause(getContext());
         call.resolve();
@@ -188,6 +237,8 @@ public class EdgeTtsPlugin extends Plugin {
         obj.put("verse", snap.verse);
         obj.put("total", snap.total);
         obj.put("speed", snap.speed);
+        obj.put("currentTimeSec", snap.currentTimeSec);
+        obj.put("durationSec", snap.durationSec);
         return obj;
     }
 }

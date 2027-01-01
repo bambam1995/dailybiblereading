@@ -22,10 +22,12 @@ import {
   pickBestBrowserVoice,
   prefetchEdgeAudioQueue,
   resumeNativePlayback,
+  seekNativePlayback,
   setNativePlaybackSpeed,
   setNativePlaybackVoice,
   setSavedEdgeVoice,
   startNativePlayback,
+  startNativeUrlPlayback,
   stopNativePlayback,
   synthesizeEdgeAudioUrl,
   updateWebMediaSession,
@@ -70,8 +72,11 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
   onClose,
 }) => {
   const isEsvStudio = translation === 'ESV' && canUseEsvAudio;
-  const useNativeAndroidService = isNativePlaybackServiceAvailable() && !isEsvStudio;
-  const queueId = `chapter:${bookId}:${chapter}:${translation}`;
+  const useNativeAndroidService = isNativePlaybackServiceAvailable();
+  const useNativeAndroidEsv = isEsvStudio && useNativeAndroidService;
+  const queueId = isEsvStudio
+    ? `esv:${bookId}:${chapter}`
+    : `chapter:${bookId}:${chapter}:${translation}`;
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const ttsAudioRef = useRef<HTMLAudioElement | null>(null);
   const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
@@ -146,6 +151,23 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
     setIsPlaying(active);
     setLoadingAudio(s.status === 'loading');
     setIsPausedEdge(s.status === 'paused');
+
+    if (s.engine === 'url') {
+      if (typeof s.currentTimeSec === 'number' && Number.isFinite(s.currentTimeSec)) {
+        setCurrentTime(s.currentTimeSec);
+      }
+      if (typeof s.durationSec === 'number' && Number.isFinite(s.durationSec) && s.durationSec > 0) {
+        setDuration(s.durationSec);
+      }
+      setAudioError(
+        s.status === 'error'
+          ? s.error || 'Unable to stream ESV studio audio. Tap Play to retry.'
+          : null
+      );
+      onActiveVerseChangeRef.current(null);
+      return;
+    }
+
     setEngineMode(s.engine === 'device' ? 'browser' : 'edge');
     setTtsVerseIndex(Math.max(0, s.index));
     if (s.status === 'error') {
@@ -320,12 +342,12 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
 
   // Update web MediaSession controls on non-native platforms
   useEffect(() => {
-    if (useNativeAndroidService || isEsvStudio) return;
+    if (useNativeAndroidService) return;
     if (!isPlaying && !isPausedEdge) return;
     const voiceMeta = EDGE_VOICES.find((v) => v.id === selectedVoice) ?? EDGE_VOICES[0];
     updateWebMediaSession({
       title: `${bookName} ${chapter}`,
-      artist: `${translation} · ${voiceMeta.label}`,
+      artist: isEsvStudio ? 'ESV Studio Audio' : `${translation} · ${voiceMeta.label}`,
       playbackState: isPlaying ? 'playing' : 'paused',
       onPlay: () => {
         if (!isPlaying) handleTogglePlay();
@@ -334,16 +356,20 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
         if (isPlaying) handleTogglePlay();
       },
       onStop: handleStop,
-      onNext: () => {
-        if (ttsVerseIndex + 1 < versesRef.current.length) {
-          playEdgeFromIndex(ttsVerseIndex + 1);
-        }
-      },
-      onPrev: () => {
-        if (ttsVerseIndex > 0) {
-          playEdgeFromIndex(ttsVerseIndex - 1);
-        }
-      },
+      onNext: isEsvStudio
+        ? undefined
+        : () => {
+            if (ttsVerseIndex + 1 < versesRef.current.length) {
+              playEdgeFromIndex(ttsVerseIndex + 1);
+            }
+          },
+      onPrev: isEsvStudio
+        ? undefined
+        : () => {
+            if (ttsVerseIndex > 0) {
+              playEdgeFromIndex(ttsVerseIndex - 1);
+            }
+          },
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [useNativeAndroidService, isEsvStudio, isPlaying, isPausedEdge, bookName, chapter, translation, selectedVoice, ttsVerseIndex]);
@@ -587,22 +613,75 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
     playOne(startIdx);
   };
 
+  const startNativeEsvStream = async () => {
+    setAudioError(null);
+    setLoadingAudio(true);
+    setIsPlaying(true);
+    setIsPausedEdge(false);
+    setCurrentTime(0);
+    setDuration(0);
+    nativeActiveRef.current = true;
+    ttsPlayingRef.current = true;
+    try {
+      const snap = await startNativeUrlPlayback({
+        queueId: queueIdRef.current,
+        title: `${bookName} ${chapter}`,
+        subtitle: 'ESV Studio Audio',
+        url: getEsvAudioUrl(bookId, chapter),
+        speed: ttsRateRef.current,
+      });
+      applyNativeState(snap);
+    } catch {
+      setLoadingAudio(false);
+      setIsPlaying(false);
+      ttsPlayingRef.current = false;
+      nativeActiveRef.current = false;
+      setAudioError('Unable to stream ESV studio audio. Tap Play to retry.');
+    }
+  };
+
   // Automatically start playback on the new chapter after auto-advance completes loading verses
   useEffect(() => {
-    if (pendingAutoStartRef.current && verses.length > 0 && !isEsvStudio) {
+    if (!pendingAutoStartRef.current) return;
+    if (useNativeAndroidEsv) {
+      pendingAutoStartRef.current = false;
+      startNativeEsvStream();
+      return;
+    }
+    if (verses.length > 0 && !isEsvStudio) {
       pendingAutoStartRef.current = false;
       playEdgeFromIndex(0);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [verses, bookId, chapter, translation, isEsvStudio]);
+  }, [verses, bookId, chapter, translation, isEsvStudio, useNativeAndroidEsv]);
 
   const handleTogglePlay = () => {
+    if (useNativeAndroidEsv) {
+      if (isPlaying) {
+        pauseNativePlayback();
+        setIsPlaying(false);
+        setIsPausedEdge(true);
+        setLoadingAudio(false);
+        ttsPlayingRef.current = false;
+      } else if (isPausedEdge && nativeActiveRef.current) {
+        resumeNativePlayback();
+        setIsPlaying(true);
+        setIsPausedEdge(false);
+        setAudioError(null);
+        ttsPlayingRef.current = true;
+      } else {
+        startNativeEsvStream();
+      }
+      return;
+    }
+
     if (isEsvStudio) {
       const el = audioRef.current;
       if (!el) return;
       if (isPlaying) {
         el.pause();
         setIsPlaying(false);
+        setIsPausedEdge(true);
         releaseWakeLock();
       } else {
         setAudioError(null);
@@ -612,6 +691,7 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
           .then(() => {
             setLoadingAudio(false);
             setIsPlaying(true);
+            setIsPausedEdge(false);
             requestWakeLock();
           })
           .catch(() => {
@@ -684,11 +764,21 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
 
   const handleStop = () => {
     pendingAutoStartRef.current = false;
-    if (isEsvStudio && audioRef.current) {
+    if (useNativeAndroidEsv) {
+      nativeActiveRef.current = false;
+      ttsPlayingRef.current = false;
+      stopNativePlayback();
+      setCurrentTime(0);
+      setDuration(0);
+      setIsPausedEdge(false);
+      setLoadingAudio(false);
+    } else if (isEsvStudio && audioRef.current) {
       audioRef.current.pause();
       audioRef.current.currentTime = 0;
       setCurrentTime(0);
+      setIsPausedEdge(false);
       releaseWakeLock();
+      clearWebMediaSession();
     } else {
       stopAllTts(true);
       if (ttsAudioRef.current) {
@@ -718,6 +808,11 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
 
   const handleSeek = (e: React.ChangeEvent<HTMLInputElement>) => {
     const val = Number(e.target.value);
+    if (useNativeAndroidEsv) {
+      setCurrentTime(val);
+      seekNativePlayback(val);
+      return;
+    }
     if (audioRef.current) {
       audioRef.current.currentTime = val;
       setCurrentTime(val);
@@ -738,8 +833,8 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({
         {/* Hidden HTML5 audio element for Microsoft Edge Neural TTS */}
         <audio ref={ttsAudioRef} playsInline preload="auto" />
 
-        {/* Hidden HTML5 audio element for ESV Studio Audio */}
-        {isEsvStudio && (
+        {/* Hidden HTML5 audio element for ESV Studio Audio (non-native platforms) */}
+        {isEsvStudio && !useNativeAndroidEsv && (
           <audio
             ref={audioRef}
             playsInline

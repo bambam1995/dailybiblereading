@@ -51,6 +51,8 @@ public class AudioPlaybackService extends Service {
     private static final long EDGE_COOLDOWN_MS = 30_000L;
 
     public static final String ACTION_START_QUEUE = "com.selahbible.tracker.action.START_QUEUE";
+    public static final String ACTION_START_URL = "com.selahbible.tracker.action.START_URL";
+    public static final String ACTION_SEEK_TO = "com.selahbible.tracker.action.SEEK_TO";
     public static final String ACTION_PAUSE = "com.selahbible.tracker.action.PAUSE";
     public static final String ACTION_RESUME = "com.selahbible.tracker.action.RESUME";
     public static final String ACTION_TOGGLE = "com.selahbible.tracker.action.TOGGLE";
@@ -64,6 +66,7 @@ public class AudioPlaybackService extends Service {
     private static final String EXTRA_SPEED = "extra_speed";
     private static final String EXTRA_VOICE = "extra_voice";
     private static final String EXTRA_INDEX = "extra_index";
+    private static final String EXTRA_POSITION_MS = "extra_position_ms";
 
     public static class QueueItem {
         public final String text;
@@ -103,16 +106,40 @@ public class AudioPlaybackService extends Service {
         }
     }
 
+    public static class UrlPlaybackRequest {
+        public final String queueId;
+        public final String title;
+        public final String subtitle;
+        public final String url;
+        public final float speed;
+
+        public UrlPlaybackRequest(
+            String queueId,
+            String title,
+            String subtitle,
+            String url,
+            float speed
+        ) {
+            this.queueId = queueId != null ? queueId : "";
+            this.title = title != null ? title : "Selah Bible";
+            this.subtitle = subtitle != null ? subtitle : "ESV Studio Audio";
+            this.url = url != null ? url : "";
+            this.speed = clampSpeed(speed);
+        }
+    }
+
     public static class PlaybackSnapshot {
         public final String queueId;
         public final String status; // idle | loading | playing | paused | error
-        public final String engine; // edge | device
+        public final String engine; // edge | device | url
         public final String error;
         public final String voice;
         public final int index;
         public final int verse;
         public final int total;
         public final float speed;
+        public final double currentTimeSec;
+        public final double durationSec;
 
         public PlaybackSnapshot(
             String queueId,
@@ -125,6 +152,22 @@ public class AudioPlaybackService extends Service {
             int total,
             float speed
         ) {
+            this(queueId, status, engine, error, voice, index, verse, total, speed, 0.0, 0.0);
+        }
+
+        public PlaybackSnapshot(
+            String queueId,
+            String status,
+            String engine,
+            @Nullable String error,
+            String voice,
+            int index,
+            int verse,
+            int total,
+            float speed,
+            double currentTimeSec,
+            double durationSec
+        ) {
             this.queueId = queueId != null ? queueId : "";
             this.status = status != null ? status : "idle";
             this.engine = engine != null ? engine : "edge";
@@ -134,6 +177,8 @@ public class AudioPlaybackService extends Service {
             this.verse = Math.max(0, verse);
             this.total = Math.max(0, total);
             this.speed = clampSpeed(speed);
+            this.currentTimeSec = Double.isFinite(currentTimeSec) && currentTimeSec >= 0 ? currentTimeSec : 0.0;
+            this.durationSec = Double.isFinite(durationSec) && durationSec >= 0 ? durationSec : 0.0;
         }
     }
 
@@ -145,6 +190,7 @@ public class AudioPlaybackService extends Service {
     private static final Object STATIC_LOCK = new Object();
     private static volatile PlaybackListener listener;
     private static volatile PlaybackRequest pendingRequest;
+    private static volatile UrlPlaybackRequest pendingUrlRequest;
     private static volatile PlaybackSnapshot currentSnapshot = new PlaybackSnapshot(
         "",
         "idle",
@@ -168,10 +214,28 @@ public class AudioPlaybackService extends Service {
     public static void startQueue(Context ctx, PlaybackRequest req) {
         synchronized (STATIC_LOCK) {
             pendingRequest = req;
+            pendingUrlRequest = null;
         }
         Intent intent = new Intent(ctx, AudioPlaybackService.class);
         intent.setAction(ACTION_START_QUEUE);
         ContextCompat.startForegroundService(ctx, intent);
+    }
+
+    public static void startUrlStream(Context ctx, UrlPlaybackRequest req) {
+        synchronized (STATIC_LOCK) {
+            pendingUrlRequest = req;
+            pendingRequest = null;
+        }
+        Intent intent = new Intent(ctx, AudioPlaybackService.class);
+        intent.setAction(ACTION_START_URL);
+        ContextCompat.startForegroundService(ctx, intent);
+    }
+
+    public static void seekTo(Context ctx, int positionMs) {
+        Intent intent = new Intent(ctx, AudioPlaybackService.class);
+        intent.setAction(ACTION_SEEK_TO);
+        intent.putExtra(EXTRA_POSITION_MS, Math.max(0, positionMs));
+        sendAction(ctx, intent);
     }
 
     public static void pause(Context ctx) {
@@ -226,6 +290,11 @@ public class AudioPlaybackService extends Service {
     private final ExecutorService workerExecutor = Executors.newSingleThreadExecutor();
     private final ScheduledExecutorService prefetchExecutor = Executors.newSingleThreadScheduledExecutor();
     private ScheduledFuture<?> pendingPrefetchTask;
+    private ScheduledFuture<?> urlProgressTask;
+    private boolean isUrlStreamMode = false;
+    private String currentStreamUrl = "";
+    private double urlCurrentTimeSec = 0.0;
+    private double urlDurationSec = 0.0;
 
     private NotificationManager notificationManager;
     private AudioManager audioManager;
@@ -340,6 +409,20 @@ public class AudioPlaybackService extends Service {
                 return START_NOT_STICKY;
             }
             startRequestInternal(req);
+        } else if (ACTION_START_URL.equals(action)) {
+            UrlPlaybackRequest req;
+            synchronized (STATIC_LOCK) {
+                req = pendingUrlRequest;
+                pendingUrlRequest = null;
+            }
+            if (req == null || req.url.isEmpty()) {
+                stopAndShutdown();
+                return START_NOT_STICKY;
+            }
+            startUrlRequestInternal(req);
+        } else if (ACTION_SEEK_TO.equals(action)) {
+            int posMs = intent.getIntExtra(EXTRA_POSITION_MS, 0);
+            seekToInternal(posMs);
         } else if (ACTION_PAUSE.equals(action)) {
             pauseInternal();
         } else if (ACTION_RESUME.equals(action)) {
@@ -565,6 +648,11 @@ public class AudioPlaybackService extends Service {
 
     private void startRequestInternal(PlaybackRequest req) {
         cancelPrefetch();
+        stopUrlProgressTicker();
+        isUrlStreamMode = false;
+        currentStreamUrl = "";
+        urlCurrentTimeSec = 0.0;
+        urlDurationSec = 0.0;
         currentQueueId = req.queueId;
         currentTitle = req.title;
         currentSubtitle = req.subtitle;
@@ -606,9 +694,177 @@ public class AudioPlaybackService extends Service {
         workerExecutor.execute(() -> playIndex(currentIndex, gen));
     }
 
+    private void startUrlRequestInternal(UrlPlaybackRequest req) {
+        cancelPrefetch();
+        stopUrlProgressTicker();
+        isUrlStreamMode = true;
+        currentStreamUrl = req.url;
+        urlCurrentTimeSec = 0.0;
+        urlDurationSec = 0.0;
+        currentQueueId = req.queueId;
+        currentTitle = req.title;
+        currentSubtitle = req.subtitle;
+        playbackSpeed = req.speed;
+        items = Collections.emptyList();
+        currentIndex = 0;
+        currentEngine = "url";
+        lastError = null;
+        pausedDuringTts = false;
+        resumeOnFocusGain = false;
+
+        long gen = sessionGen.incrementAndGet();
+        stopActiveMedia();
+        requestAudioFocus();
+        acquireLocks();
+
+        currentStatus = "loading";
+        promoteToForeground();
+        emitState();
+
+        workerExecutor.execute(() -> playUrlStream(req.url, gen));
+    }
+
+    private void playUrlStream(String streamUrl, long gen) {
+        if (gen != sessionGen.get()) return;
+        MediaPlayer mp = null;
+        try {
+            mp = new MediaPlayer();
+            AudioAttributes attrs = new AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build();
+            mp.setAudioAttributes(attrs);
+            mp.setWakeMode(getApplicationContext(), PowerManager.PARTIAL_WAKE_LOCK);
+            mp.setDataSource(streamUrl);
+            mp.setVolume(audioDucked ? 0.25f : 1.0f, audioDucked ? 0.25f : 1.0f);
+
+            mp.setOnCompletionListener(player -> {
+                if (gen != sessionGen.get()) return;
+                if (!"playing".equals(currentStatus)) return;
+                stopUrlProgressTicker();
+                String finishedId = currentQueueId;
+                PlaybackListener l = listener;
+                if (l != null) {
+                    l.onQueueCompleted(finishedId);
+                }
+                stopAndShutdown();
+            });
+
+            mp.setOnErrorListener((player, what, extra) -> {
+                if (gen != sessionGen.get()) return true;
+                stopUrlProgressTicker();
+                currentStatus = "error";
+                lastError = "ESV studio audio unavailable right now. Tap Play to retry.";
+                releaseLocks();
+                abandonAudioFocus();
+                updateNotificationAndSession();
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    stopForeground(Service.STOP_FOREGROUND_DETACH);
+                } else {
+                    //noinspection deprecation
+                    stopForeground(false);
+                }
+                emitState();
+                return true;
+            });
+
+            mp.prepare();
+
+            int durMs = 0;
+            try {
+                durMs = mp.getDuration();
+            } catch (Exception ignored) {}
+
+            synchronized (playerLock) {
+                if (gen != sessionGen.get()) {
+                    try { mp.release(); } catch (Exception ignored) {}
+                    return;
+                }
+                releaseMediaPlayerLocked();
+                stopDeviceTtsLocked();
+                mediaPlayer = mp;
+                mp.start();
+                applyMediaPlayerSpeed(mp, playbackSpeed);
+            }
+
+            urlDurationSec = durMs > 0 ? durMs / 1000.0 : 0.0;
+            urlCurrentTimeSec = 0.0;
+            currentEngine = "url";
+            currentStatus = "playing";
+            lastError = null;
+            updateNotificationAndSession();
+            emitState();
+            startUrlProgressTicker(gen);
+        } catch (Exception ex) {
+            if (mp != null) {
+                try { mp.release(); } catch (Exception ignored) {}
+            }
+            if (gen != sessionGen.get()) return;
+            stopUrlProgressTicker();
+            currentStatus = "error";
+            lastError = "Unable to stream ESV studio audio. Tap Play to retry.";
+            releaseLocks();
+            abandonAudioFocus();
+            updateNotificationAndSession();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                stopForeground(Service.STOP_FOREGROUND_DETACH);
+            } else {
+                //noinspection deprecation
+                stopForeground(false);
+            }
+            emitState();
+        }
+    }
+
+    private void seekToInternal(int positionMs) {
+        if (!isUrlStreamMode) return;
+        synchronized (playerLock) {
+            if (mediaPlayer != null) {
+                try {
+                    int clamped = Math.max(0, positionMs);
+                    mediaPlayer.seekTo(clamped);
+                    urlCurrentTimeSec = clamped / 1000.0;
+                } catch (Exception ignored) {}
+            }
+        }
+        emitState();
+    }
+
+    private void startUrlProgressTicker(long gen) {
+        stopUrlProgressTicker();
+        urlProgressTask = prefetchExecutor.scheduleAtFixedRate(() -> {
+            if (gen != sessionGen.get() || !isUrlStreamMode || !"playing".equals(currentStatus)) {
+                stopUrlProgressTicker();
+                return;
+            }
+            synchronized (playerLock) {
+                if (mediaPlayer != null) {
+                    try {
+                        urlCurrentTimeSec = mediaPlayer.getCurrentPosition() / 1000.0;
+                        int durMs = mediaPlayer.getDuration();
+                        if (durMs > 0) {
+                            urlDurationSec = durMs / 1000.0;
+                        }
+                    } catch (Exception ignored) {
+                        return;
+                    }
+                }
+            }
+            emitState();
+        }, 1000L, 1000L, TimeUnit.MILLISECONDS);
+    }
+
+    private void stopUrlProgressTicker() {
+        if (urlProgressTask != null) {
+            urlProgressTask.cancel(false);
+            urlProgressTask = null;
+        }
+    }
+
     private void pauseInternal() {
         resumeOnFocusGain = false;
         cancelPrefetch();
+        stopUrlProgressTicker();
         if ("idle".equals(currentStatus) || "paused".equals(currentStatus)) return;
 
         // Invalidate any in-flight load/completion callback for loading state
@@ -653,6 +909,39 @@ public class AudioPlaybackService extends Service {
     }
 
     private void resumeInternal() {
+        if (isUrlStreamMode) {
+            if (currentStreamUrl.isEmpty()) {
+                stopAndShutdown();
+                return;
+            }
+            lastError = null;
+            requestAudioFocus();
+            acquireLocks();
+            synchronized (playerLock) {
+                if (mediaPlayer != null) {
+                    try {
+                        mediaPlayer.setVolume(audioDucked ? 0.25f : 1.0f, audioDucked ? 0.25f : 1.0f);
+                        mediaPlayer.start();
+                        applyMediaPlayerSpeed(mediaPlayer, playbackSpeed);
+                        currentStatus = "playing";
+                        promoteToForeground();
+                        emitState();
+                        startUrlProgressTicker(sessionGen.get());
+                        return;
+                    } catch (Exception ignored) {
+                        // Fall through to re-stream URL
+                    }
+                }
+            }
+            long gen = sessionGen.incrementAndGet();
+            stopActiveMedia();
+            currentStatus = "loading";
+            promoteToForeground();
+            emitState();
+            workerExecutor.execute(() -> playUrlStream(currentStreamUrl, gen));
+            return;
+        }
+
         if (items.isEmpty()) {
             stopAndShutdown();
             return;
@@ -734,6 +1023,11 @@ public class AudioPlaybackService extends Service {
     private void stopAndShutdown() {
         sessionGen.incrementAndGet();
         cancelPrefetch();
+        stopUrlProgressTicker();
+        isUrlStreamMode = false;
+        currentStreamUrl = "";
+        urlCurrentTimeSec = 0.0;
+        urlDurationSec = 0.0;
         resumeOnFocusGain = false;
         pausedDuringTts = false;
         currentStatus = "idle";
@@ -1096,6 +1390,7 @@ public class AudioPlaybackService extends Service {
 
     private void releaseAllResources() {
         cancelPrefetch();
+        stopUrlProgressTicker();
         stopActiveMedia();
         if (deviceTts != null) {
             try {
@@ -1271,7 +1566,9 @@ public class AudioPlaybackService extends Service {
             currentIndex,
             getCurrentVerse(),
             items.size(),
-            playbackSpeed
+            playbackSpeed,
+            isUrlStreamMode ? urlCurrentTimeSec : 0.0,
+            isUrlStreamMode ? urlDurationSec : 0.0
         );
         currentSnapshot = snap;
         PlaybackListener l = listener;

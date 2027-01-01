@@ -12,6 +12,14 @@ export interface DesktopUpdateState {
 declare global {
   const __APP_VERSION__: string;
 
+  interface ImportMetaEnv {
+    readonly VITE_ESV_PROXY_URL?: string;
+  }
+
+  interface ImportMeta {
+    readonly env: ImportMetaEnv;
+  }
+
   interface Window {
     desktopApp?: {
       isDesktop: boolean;

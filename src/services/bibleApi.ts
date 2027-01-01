@@ -92,17 +92,31 @@ export const TRANSLATIONS: TranslationMeta[] = [
 ];
 
 /**
+ * Cloudflare Worker proxy URL for ESV text, search, and Studio Audio.
+ * Holds ESV_API_KEY encrypted server-side in Cloudflare (never in Git or the APK).
+ */
+export const CLOUD_ESV_PROXY_URL = (
+  import.meta.env.VITE_ESV_PROXY_URL || 'https://selah-esv-proxy.selah-tracker.workers.dev'
+)
+  .trim()
+  .replace(/\/+$/, '');
+
+let localServerHasEsv = false;
+let cloudEsvProxyReady = false;
+
+/**
  * Returns the translations ready to use in this environment:
  * Always includes the 5 zero-key translations (KJV, BSB, WEB, ASV, NET),
- * plus any server-configured licensed translations (e.g., self-hosted servers).
+ * plus ESV when either the local server or the cloud ESV proxy is configured,
+ * and any other server-configured licensed translations.
  */
 export function getAvailableTranslations(
   serverStatus?: ServerApiStatus | null
 ): TranslationMeta[] {
   return TRANSLATIONS.filter((tr) => {
     if (!tr.requiresKey) return true;
+    if (tr.code === 'ESV') return Boolean(serverStatus?.esvConfigured);
     if (!serverStatus?.available) return false;
-    if (tr.code === 'ESV') return serverStatus.esvConfigured;
     if (tr.code === 'NKJV') {
       return serverStatus.apiBibleConfigured && serverStatus.nkjvIdConfigured;
     }
@@ -184,14 +198,47 @@ export function clearChapterCache(): void {
   }
 }
 
+async function probeCloudEsvProxy(): Promise<boolean> {
+  if (!CLOUD_ESV_PROXY_URL) return false;
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 5000);
+  try {
+    const res = await fetch(`${CLOUD_ESV_PROXY_URL}/api/bible/status`, {
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    });
+    if (!res.ok) return false;
+    const data = await res.json();
+    cloudEsvProxyReady = Boolean(data?.esvConfigured);
+    return cloudEsvProxyReady;
+  } catch {
+    return false;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
 export async function fetchServerApiStatus(): Promise<ServerApiStatus> {
+  let result: ServerApiStatus = {
+    available: false,
+    esvConfigured: false,
+    apiBibleConfigured: false,
+    nkjvIdConfigured: false,
+    csbIdConfigured: false,
+    nasbIdConfigured: false,
+    bsbIdConfigured: false,
+    webIdConfigured: false,
+    asvIdConfigured: false,
+    kjvIdConfigured: false,
+  };
   try {
     const res = await fetch(apiUrl('/api/bible/status'), { headers: { Accept: 'application/json' } });
     if (!res.ok) throw new Error('Unavailable');
     const data = await res.json();
-    return {
+    localServerHasEsv = Boolean(data.esvConfigured);
+    result = {
       available: true,
-      esvConfigured: Boolean(data.esvConfigured),
+      esvConfigured: localServerHasEsv,
       apiBibleConfigured: Boolean(data.apiBibleConfigured),
       nkjvIdConfigured: Boolean(data.nkjvIdConfigured),
       csbIdConfigured: Boolean(data.csbIdConfigured),
@@ -202,19 +249,16 @@ export async function fetchServerApiStatus(): Promise<ServerApiStatus> {
       kjvIdConfigured: Boolean(data.kjvIdConfigured),
     };
   } catch {
-    return {
-      available: false,
-      esvConfigured: false,
-      apiBibleConfigured: false,
-      nkjvIdConfigured: false,
-      csbIdConfigured: false,
-      nasbIdConfigured: false,
-      bsbIdConfigured: false,
-      webIdConfigured: false,
-      asvIdConfigured: false,
-      kjvIdConfigured: false,
-    };
+    localServerHasEsv = false;
   }
+
+  if (!localServerHasEsv && CLOUD_ESV_PROXY_URL) {
+    const cloudOk = await probeCloudEsvProxy();
+    if (cloudOk) {
+      result = { ...result, esvConfigured: true };
+    }
+  }
+  return result;
 }
 
 function parseBracketedVerses(rawText: string): BibleVerse[] {
@@ -621,21 +665,22 @@ export async function fetchChapter(
     if (res.ok) {
       const data = await res.json();
       if (data.status === 'needs-key') {
-        return {
-          translation,
-          bookId: normalizedId,
-          bookName,
-          chapter,
-          reference,
-          verses: [],
-          source: 'needs-key',
-          message:
-            data.message ||
-            `${translation} requires an API key. Configure it in Settings or .env to load live text.`,
-          fetchedAt: now,
-        };
-      }
-      if (Array.isArray(data.verses) && data.verses.length > 0) {
+        if (!(translation === 'ESV' && CLOUD_ESV_PROXY_URL)) {
+          return {
+            translation,
+            bookId: normalizedId,
+            bookName,
+            chapter,
+            reference,
+            verses: [],
+            source: 'needs-key',
+            message:
+              data.message ||
+              `${translation} requires an API key. Configure it in Settings or .env to load live text.`,
+            fetchedAt: now,
+          };
+        }
+      } else if (Array.isArray(data.verses) && data.verses.length > 0) {
         const content: ChapterContent = {
           translation,
           bookId: normalizedId,
@@ -652,7 +697,38 @@ export async function fetchChapter(
       }
     }
   } catch {
-    // Proxy unavailable — fall through to direct fetch / bundled samples
+    // Proxy unavailable — fall through to cloud ESV proxy / direct fetch / bundled samples
+  }
+
+  // 2b. Cloud ESV Worker proxy for standalone Android/iOS/Desktop/Web builds
+  if (translation === 'ESV' && CLOUD_ESV_PROXY_URL) {
+    try {
+      const res = await fetch(
+        `${CLOUD_ESV_PROXY_URL}/api/bible/ESV/${encodeURIComponent(normalizedId)}/${chapter}`,
+        { headers: { Accept: 'application/json' } }
+      );
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data.verses) && data.verses.length > 0) {
+          cloudEsvProxyReady = true;
+          const content: ChapterContent = {
+            translation: 'ESV',
+            bookId: normalizedId,
+            bookName,
+            chapter,
+            reference: data.reference || reference,
+            verses: data.verses,
+            source: 'api',
+            copyright: data.copyright,
+            fetchedAt: now,
+          };
+          writeCachedChapter(content);
+          return content;
+        }
+      }
+    } catch {
+      // Fall through to direct key fetch / needs-key
+    }
   }
 
   // 3. Direct CORS-compatible browser fallback
@@ -716,7 +792,14 @@ export async function fetchChapter(
 }
 
 export function getEsvAudioUrl(bookId: string, chapter: number): string {
-  return apiUrl(`/api/bible/audio/ESV/${encodeURIComponent(bookId.toUpperCase())}/${chapter}`);
+  const path = `/api/bible/audio/ESV/${encodeURIComponent(bookId.toUpperCase())}/${chapter}`;
+  if (localServerHasEsv) {
+    return apiUrl(path);
+  }
+  if (CLOUD_ESV_PROXY_URL && (cloudEsvProxyReady || !localServerHasEsv)) {
+    return `${CLOUD_ESV_PROXY_URL}${path}`;
+  }
+  return apiUrl(path);
 }
 
 export interface ScriptureSearchResponse {
@@ -763,7 +846,34 @@ export async function searchScripture(
       };
     }
   } catch {
-    // Fall through to direct API search for standalone Android/web builds
+    // Fall through to cloud ESV proxy / direct API search for standalone Android/web builds
+  }
+
+  // Cloud ESV Worker search proxy
+  if (translation === 'ESV' && CLOUD_ESV_PROXY_URL) {
+    try {
+      const params = new URLSearchParams({
+        q: trimmed,
+        limit: String(limit),
+        page: String(safePage),
+      });
+      const res = await fetch(`${CLOUD_ESV_PROXY_URL}/api/bible/search/ESV?${params.toString()}`, {
+        headers: { Accept: 'application/json' },
+      });
+      if (res.ok) {
+        const data = await res.json();
+        return {
+          hits: Array.isArray(data.hits) ? data.hits : [],
+          total: Number(data.total ?? 0),
+          page: Number(data.page ?? safePage),
+          pageSize: Number(data.pageSize ?? limit),
+          searchedTranslation: 'ESV',
+          message: typeof data.message === 'string' ? data.message : undefined,
+        };
+      }
+    } catch {
+      // Fall through
+    }
   }
 
   // Direct API.Bible search fallback
