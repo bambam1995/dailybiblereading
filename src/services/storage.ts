@@ -1,4 +1,10 @@
 import { ALL_CHAPTER_REFS, BIBLE_BOOKS, chapterKey, getBookById } from '../data/bibleBooks';
+import {
+  getAnnotationHighlightIds,
+  MAX_HIGHLIGHTS_PER_VERSE,
+  migrateLegacyHighlighters,
+  sanitizeCustomHighlighters,
+} from '../data/highlighters';
 import type {
   ApiKeyConfig,
   AppPreferences,
@@ -144,6 +150,7 @@ export function createDefaultPreferences(): AppPreferences {
     fontSize: 'md',
     strongsEnabled: false,
     redLettersEnabled: true,
+    customHighlighters: [],
     catchUp: { mode: 'none' },
     apiKeys: createDefaultApiKeys(),
   };
@@ -226,10 +233,15 @@ export function normalizeAppState(raw: unknown): AppState {
     for (const [key, val] of Object.entries(obj.annotations)) {
       if (!val || typeof val !== 'object') continue;
       const entry = val as Partial<VerseAnnotation>;
-      if (entry.highlight || entry.bookmarked) {
+      const highlights = getAnnotationHighlightIds(entry as VerseAnnotation).slice(
+        0,
+        MAX_HIGHLIGHTS_PER_VERSE
+      );
+      const bookmarked = Boolean(entry.bookmarked);
+      if (highlights.length > 0 || bookmarked) {
         annotations[key] = {
-          highlight: entry.highlight,
-          bookmarked: Boolean(entry.bookmarked),
+          ...(highlights.length > 0 ? { highlight: highlights[0], highlights } : {}),
+          bookmarked,
           updatedAt:
             typeof entry.updatedAt === 'string' ? entry.updatedAt : new Date().toISOString(),
         };
@@ -290,6 +302,10 @@ export function normalizeAppState(raw: unknown): AppState {
       fontSize,
       strongsEnabled: Boolean(rawPrefs.strongsEnabled),
       redLettersEnabled: rawPrefs.redLettersEnabled !== false,
+      customHighlighters: migrateLegacyHighlighters(
+        sanitizeCustomHighlighters(rawPrefs.customHighlighters),
+        annotations
+      ),
       catchUp,
       apiKeys: {
         esvApiKey: typeof rawKeys.esvApiKey === 'string' ? rawKeys.esvApiKey : '',

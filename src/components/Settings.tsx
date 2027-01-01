@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { BookOpen, Calendar, Check, Cloud, CloudOff, Database, Download, ExternalLink, Loader2, LogOut, Moon, Plus, RefreshCw, RotateCcw, Sparkles, Sun, Trash2, Upload, Users, Wifi } from 'lucide-react';
+import { BookOpen, Calendar, Check, Cloud, CloudOff, Database, Download, ExternalLink, Loader2, LogOut, Moon, RefreshCw, RotateCcw, Sparkles, Sun, Trash2, Upload, User, Wifi } from 'lucide-react';
 import type { CloudSyncStatus, CloudUser } from '../services/cloudSync';
 import {
   clearChapterCache,
@@ -39,18 +39,15 @@ import { PROFILE_COLOR_STYLES } from './ProfileSwitcher';
 
 interface SettingsProps {
   state: AppState;
-  profiles: ProfileSummary[];
-  activeProfileId: string;
+  activeProfile: ProfileSummary;
   availableTranslations: TranslationMeta[];
   updateState: DesktopUpdateState;
   onCheckUpdates: () => void;
   onDownloadUpdate: () => void;
   onInstallUpdate: () => void;
-  onSelectProfile: (id: string) => void;
-  onCreateProfile: (name: string, color: ProfileColor) => void;
   onRenameProfile: (id: string, name: string, color: ProfileColor) => void;
-  onDeleteProfile: (id: string) => void;
   onUpdatePreferences: (partial: Partial<AppPreferences>) => void;
+  onOpenHighlighterManager: () => void;
   onReplaceState: (newState: AppState, message: string) => void;
   onResetAll: () => void;
   onNotify: (message: string) => void;
@@ -86,18 +83,15 @@ const COLOR_OPTIONS: ProfileColor[] = ['emerald', 'sky', 'amber', 'indigo', 'ros
 
 export const Settings: React.FC<SettingsProps> = ({
   state,
-  profiles,
-  activeProfileId,
+  activeProfile,
   availableTranslations,
   updateState,
   onCheckUpdates,
   onDownloadUpdate,
   onInstallUpdate,
-  onSelectProfile,
-  onCreateProfile,
   onRenameProfile,
-  onDeleteProfile,
   onUpdatePreferences,
+  onOpenHighlighterManager,
   onReplaceState,
   onResetAll,
   onNotify,
@@ -123,7 +117,7 @@ export const Settings: React.FC<SettingsProps> = ({
   onShareFamilyInvite,
 }) => {
   const { preferences } = state;
-  const activeProfile = profiles.find((p) => p.id === activeProfileId);
+  const chaptersReadCount = Object.values(state.chapters).filter((c) => c?.completed).length;
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [cacheStats, setCacheStats] = useState(getCacheStats());
   const [networkInfo, setNetworkInfo] = useState<NetworkInfo | null>(null);
@@ -131,10 +125,8 @@ export const Settings: React.FC<SettingsProps> = ({
   const [confirmDeleteCloud, setConfirmDeleteCloud] = useState(false);
   const [syncUrlInput, setSyncUrlInput] = useState(() => getSyncServerUrl());
 
-  // Add/rename profile UI
-  const [newProfileName, setNewProfileName] = useState('');
-  const [newProfileColor, setNewProfileColor] = useState<ProfileColor>('indigo');
-  const [editingProfileId, setEditingProfileId] = useState<string | null>(null);
+  // Edit own profile UI
+  const [editingMyProfile, setEditingMyProfile] = useState(false);
   const [editName, setEditName] = useState('');
   const [editColor, setEditColor] = useState<ProfileColor>('emerald');
 
@@ -352,175 +344,113 @@ export const Settings: React.FC<SettingsProps> = ({
         onShareInvite={onShareFamilyInvite}
       />
 
-      {/* Local Device Profiles Management */}
+      {/* Your Profile (Single Account on This Device) */}
       <section className="rounded-2xl bg-white dark:bg-[#1e293b] border border-slate-200 dark:border-slate-700/70 p-5 sm:p-6 space-y-4 shadow-sm">
         <div className="flex items-start gap-2.5">
-          <Users className="w-5 h-5 text-emerald-500 mt-0.5" />
+          <User className="w-5 h-5 text-emerald-500 mt-0.5" />
           <div>
             <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-              Local Device Profiles
+              Your Profile
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Switch between separate reading plans, progress, notes, highlights, and prayers stored on this device.
+              Your personal display name and accent color on this device. To link with family as accountability partners, use Family Group above.
             </p>
           </div>
         </div>
 
-        <div className="space-y-2">
-          {profiles.map((p) => {
-            const st = PROFILE_COLOR_STYLES[p.color] ?? PROFILE_COLOR_STYLES.emerald;
-            const isActive = p.id === activeProfileId;
-            const isEditing = editingProfileId === p.id;
-            return (
-              <div
-                key={p.id}
-                className={`p-3 rounded-xl border flex flex-wrap items-center justify-between gap-2 ${
-                  isActive
-                    ? 'bg-emerald-500/8 border-emerald-500/40'
-                    : 'bg-slate-50 dark:bg-[#0f172a]/70 border-slate-200 dark:border-slate-700/80'
-                }`}
-              >
-                {isEditing ? (
-                  <div className="flex flex-wrap items-center gap-2 flex-1">
-                    <input
-                      type="text"
-                      value={editName}
-                      onChange={(e) => setEditName(e.target.value)}
-                      className="px-2.5 py-1.5 rounded-lg text-xs bg-white dark:bg-[#1e293b] border border-slate-300 dark:border-slate-600 text-slate-900 dark:text-slate-100"
-                    />
-                    <div className="flex items-center gap-1">
-                      {COLOR_OPTIONS.map((c) => (
-                        <button
-                          key={c}
-                          type="button"
-                          onClick={() => setEditColor(c)}
-                          className={`w-4 h-4 rounded-full ${PROFILE_COLOR_STYLES[c].dot} ${
-                            editColor === c ? 'ring-2 ring-offset-1 ring-slate-900 dark:ring-white dark:ring-offset-[#0f172a]' : ''
-                          }`}
-                        />
-                      ))}
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (editName.trim()) {
-                          onRenameProfile(p.id, editName.trim(), editColor);
-                        }
-                        setEditingProfileId(null);
-                      }}
-                      className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-emerald-600 text-white"
-                    >
-                      Save
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setEditingProfileId(null)}
-                      className="px-2 py-1 text-xs text-slate-500"
-                    >
-                      Cancel
-                    </button>
+        {(() => {
+          const st = PROFILE_COLOR_STYLES[activeProfile.color] ?? PROFILE_COLOR_STYLES.emerald;
+          return (
+            <div className="p-3.5 rounded-xl border bg-emerald-500/8 border-emerald-500/40 flex flex-wrap items-center justify-between gap-2">
+              {editingMyProfile ? (
+                <div className="flex flex-wrap items-center gap-2 flex-1">
+                  <input
+                    type="text"
+                    value={editName}
+                    onChange={(e) => setEditName(e.target.value)}
+                    aria-label="Profile display name"
+                    className="px-2.5 py-1.5 rounded-lg text-xs bg-white dark:bg-[#1e293b] border border-slate-300 dark:border-slate-600 text-slate-900 dark:text-slate-100"
+                  />
+                  <div className="flex items-center gap-1">
+                    {COLOR_OPTIONS.map((c) => (
+                      <button
+                        key={c}
+                        type="button"
+                        onClick={() => setEditColor(c)}
+                        aria-label={`Accent color ${c}`}
+                        className={`w-4 h-4 rounded-full ${PROFILE_COLOR_STYLES[c].dot} ${
+                          editColor === c
+                            ? 'ring-2 ring-offset-1 ring-slate-900 dark:ring-white dark:ring-offset-[#0f172a]'
+                            : ''
+                        }`}
+                      />
+                    ))}
                   </div>
-                ) : (
-                  <>
-                    <div className="flex items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (editName.trim()) {
+                        onRenameProfile(activeProfile.id, editName.trim(), editColor);
+                      }
+                      setEditingMyProfile(false);
+                    }}
+                    className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-emerald-600 text-white"
+                  >
+                    Save
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditingMyProfile(false)}
+                    className="px-2 py-1 text-xs text-slate-500"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <div className="flex items-center gap-2.5">
+                    {cloudUser?.photoURL ? (
+                      <img
+                        src={cloudUser.photoURL}
+                        alt=""
+                        className="w-8 h-8 rounded-full object-cover ring-1 ring-slate-600/40 shrink-0"
+                      />
+                    ) : (
                       <div
                         className={`w-8 h-8 rounded-full flex items-center justify-center text-sm font-bold ${st.bg} ${st.text}`}
                       >
-                        {p.name.charAt(0).toUpperCase()}
+                        {activeProfile.name.charAt(0).toUpperCase()}
                       </div>
-                      <div>
-                        <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-                          {p.name}
-                          {isActive && (
-                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-700 dark:text-emerald-300">
-                              Active
-                            </span>
-                          )}
-                        </div>
-                        {typeof p.chaptersRead === 'number' && (
-                          <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                            {p.chaptersRead} / 1,189 chapters
-                          </div>
-                        )}
+                    )}
+                    <div>
+                      <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                        {activeProfile.name}
+                        <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-700 dark:text-emerald-300">
+                          You
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                        {chaptersReadCount} / 1,189 chapters
                       </div>
                     </div>
+                  </div>
 
-                    <div className="flex items-center gap-1.5">
-                      {!isActive && (
-                        <button
-                          type="button"
-                          onClick={() => onSelectProfile(p.id)}
-                          className="px-2.5 py-1 rounded-lg text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white"
-                        >
-                          Switch
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditingProfileId(p.id);
-                          setEditName(p.name);
-                          setEditColor(p.color);
-                        }}
-                        className="px-2.5 py-1 rounded-lg text-xs font-medium bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-300 dark:hover:bg-slate-700"
-                      >
-                        Edit
-                      </button>
-                      {profiles.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={() => onDeleteProfile(p.id)}
-                          aria-label={`Delete profile ${p.name}`}
-                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-500"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                    </div>
-                  </>
-                )}
-              </div>
-            );
-          })}
-        </div>
-
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (!newProfileName.trim()) return;
-            onCreateProfile(newProfileName.trim(), newProfileColor);
-            setNewProfileName('');
-          }}
-          className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-200/70 dark:border-slate-700/60"
-        >
-          <input
-            type="text"
-            value={newProfileName}
-            onChange={(e) => setNewProfileName(e.target.value)}
-            placeholder="Add another family member..."
-            className="flex-1 min-w-[180px] px-3 py-2 rounded-xl text-xs bg-slate-50 dark:bg-[#0f172a] border border-slate-300 dark:border-slate-600 text-slate-900 dark:text-slate-100"
-          />
-          <div className="flex items-center gap-1">
-            {COLOR_OPTIONS.map((c) => (
-              <button
-                key={c}
-                type="button"
-                onClick={() => setNewProfileColor(c)}
-                className={`w-5 h-5 rounded-full ${PROFILE_COLOR_STYLES[c].dot} ${
-                  newProfileColor === c ? 'ring-2 ring-offset-1 ring-slate-900 dark:ring-white dark:ring-offset-[#1e293b]' : ''
-                }`}
-              />
-            ))}
-          </div>
-          <button
-            type="submit"
-            disabled={!newProfileName.trim()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            Add Profile
-          </button>
-        </form>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingMyProfile(true);
+                      setEditName(activeProfile.name);
+                      setEditColor(activeProfile.color);
+                    }}
+                    className="px-2.5 py-1 rounded-lg text-xs font-medium bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-300 dark:hover:bg-slate-700"
+                  >
+                    Edit
+                  </button>
+                </>
+              )}
+            </div>
+          );
+        })()}
       </section>
 
       {/* Reading Plan Selector (All 7 plans) */}
@@ -711,6 +641,45 @@ export const Settings: React.FC<SettingsProps> = ({
               }`}
             >
               {preferences.redLettersEnabled !== false ? 'On' : 'Off'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenHighlighterManager}
+            className="w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0f172a] border border-slate-200 dark:border-slate-700 text-left hover:border-emerald-500/40 transition-colors"
+          >
+            <div className="min-w-0">
+              <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                Custom Highlighters
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 flex flex-wrap items-center gap-1.5">
+                {(preferences.customHighlighters ?? []).length > 0 ? (
+                  <>
+                    <span className="inline-flex items-center gap-1">
+                      {(preferences.customHighlighters ?? []).slice(0, 8).map((hl) => (
+                        <span
+                          key={hl.id}
+                          title={hl.name}
+                          className="w-2.5 h-2.5 rounded-full ring-1 ring-white/15"
+                          style={{ backgroundColor: hl.color }}
+                        />
+                      ))}
+                    </span>
+                    <span>
+                      {(preferences.customHighlighters ?? []).length} custom{' '}
+                      {(preferences.customHighlighters ?? []).length === 1
+                        ? 'highlighter'
+                        : 'highlighters'}
+                    </span>
+                  </>
+                ) : (
+                  <span>Create your own highlight colors &amp; study labels</span>
+                )}
+              </div>
+            </div>
+            <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold shrink-0 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 ring-1 ring-emerald-500/35">
+              Manage
             </span>
           </button>
         </section>

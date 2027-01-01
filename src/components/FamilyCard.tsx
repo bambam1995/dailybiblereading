@@ -148,7 +148,7 @@ export const FamilyCard: React.FC<FamilyCardProps> = ({
                 </span>
               </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Live progress board · notes &amp; highlights stay private
+                Accountability board · view progress only, accounts stay private
               </p>
             </div>
           </div>
@@ -299,7 +299,7 @@ export const FamilyCard: React.FC<FamilyCardProps> = ({
               Family Group (Cloud Sync)
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Link separate phones and accounts with a 6-character invite code to see reading progress and share prayers in real time. Personal notes and highlights always stay private.
+              Link separate phones and accounts with a 6-character invite code as accountability partners to view reading progress and share prayers — everyone stays in their own private account.
             </p>
           </div>
         </div>

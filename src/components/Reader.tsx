@@ -15,10 +15,13 @@ import {
   KeyRound,
   Languages,
   Loader2,
+  Plus,
   RefreshCw,
+  Search,
   Settings as SettingsIcon,
   Type,
   WifiOff,
+  X,
 } from 'lucide-react';
 import {
   BIBLE_BOOKS,
@@ -29,6 +32,13 @@ import {
   verseKey,
 } from '../data/bibleBooks';
 import { getCrossReferences } from '../data/crossReferences';
+import {
+  getAllHighlighters,
+  getHighlighterDisplayName,
+  getVerseHighlightStyle,
+  hexToRgba,
+  resolveVerseHighlighters,
+} from '../data/highlighters';
 import { fetchChapter } from '../services/bibleApi';
 import { fetchStrongsChapter } from '../services/strongsApi';
 import type {
@@ -68,8 +78,15 @@ interface ReaderProps {
   ) => void;
   onSetVerseAnnotation: (
     key: string,
-    updates: { highlight?: HighlightColor | null; bookmarked?: boolean }
+    updates: {
+      toggleHighlight?: HighlightColor;
+      clearHighlights?: boolean;
+      highlight?: HighlightColor | null;
+      highlights?: HighlightColor[];
+      bookmarked?: boolean;
+    }
   ) => void;
+  onOpenHighlighterManager: (applyToVerseKey?: string | null, applyTargetLabel?: string | null) => void;
   onAddPrayerFromVerse: (ref: {
     bookId: string;
     bookName: string;
@@ -82,26 +99,12 @@ interface ReaderProps {
   onNotify: (message: string) => void;
 }
 
-const HIGHLIGHT_CLASSES: Record<HighlightColor, string> = {
-  amber: 'bg-amber-500/20 dark:bg-amber-500/20 rounded-lg px-2 py-1 -mx-2',
-  emerald: 'bg-emerald-500/18 dark:bg-emerald-500/20 rounded-lg px-2 py-1 -mx-2',
-  sky: 'bg-sky-500/18 dark:bg-sky-500/20 rounded-lg px-2 py-1 -mx-2',
-  rose: 'bg-rose-500/18 dark:bg-rose-500/20 rounded-lg px-2 py-1 -mx-2',
-};
-
 const FONT_SIZE_CLASSES: Record<FontSize, string> = {
   sm: 'text-[15px] leading-[1.75]',
   md: 'text-[17px] leading-[1.82]',
   lg: 'text-[19px] leading-[1.85]',
   xl: 'text-[22px] leading-[1.88]',
 };
-
-const HIGHLIGHT_DOTS: { color: HighlightColor; label: string; bg: string }[] = [
-  { color: 'amber', label: 'Amber', bg: 'bg-amber-400' },
-  { color: 'emerald', label: 'Emerald', bg: 'bg-emerald-400' },
-  { color: 'sky', label: 'Sky', bg: 'bg-sky-400' },
-  { color: 'rose', label: 'Rose', bg: 'bg-rose-400' },
-];
 
 export const Reader: React.FC<ReaderProps> = ({
   bookId,
@@ -118,6 +121,7 @@ export const Reader: React.FC<ReaderProps> = ({
   onToggleChapterComplete,
   onUpdateChapterDetails,
   onSetVerseAnnotation,
+  onOpenHighlighterManager,
   onAddPrayerFromVerse,
   onOpenVerseCard,
   onSearchWord,
@@ -126,6 +130,13 @@ export const Reader: React.FC<ReaderProps> = ({
   const book = getBookById(bookId) ?? BIBLE_BOOKS[0];
   const prevRef = getPrevChapter(book.id, chapter);
   const nextRef = getNextChapter(book.id, chapter);
+  const isDark = preferences.theme === 'dark';
+  const allHighlighters = useMemo(
+    () => getAllHighlighters(preferences.customHighlighters),
+    [preferences.customHighlighters]
+  );
+  const [showAllHighlighters, setShowAllHighlighters] = useState(false);
+  const [hlSearch, setHlSearch] = useState('');
 
   const [primaryContent, setPrimaryContent] = useState<ChapterContent | null>(null);
   const [secondaryContent, setSecondaryContent] = useState<ChapterContent | null>(null);
@@ -453,6 +464,25 @@ export const Reader: React.FC<ReaderProps> = ({
         {content.verses.map((v) => {
           const vKey = verseKey(book.id, chapter, v.verse);
           const ann = annotations[vKey];
+          const activeHls = resolveVerseHighlighters(ann, allHighlighters);
+          const activeHlIds = new Set(activeHls.map((h) => h.id));
+          const labeledActiveHls = activeHls.filter((h) => h.name.trim().length > 0);
+          const hlStyle = getVerseHighlightStyle(activeHls, isDark);
+          const QUICK_HL_LIMIT = 8;
+          const quickHighlighters = [
+            ...activeHls,
+            ...allHighlighters.filter((h) => !activeHlIds.has(h.id)),
+          ].slice(0, QUICK_HL_LIMIT);
+          const filteredPickerHls = hlSearch.trim()
+            ? allHighlighters.filter((h) => {
+                const q = hlSearch.trim().toLowerCase();
+                return (
+                  h.name.toLowerCase().includes(q) ||
+                  h.color.toLowerCase().includes(q) ||
+                  (!h.name.trim() && 'color'.includes(q))
+                );
+              })
+            : allHighlighters;
           const isSelected = allowActions && selectedVerse === v.verse;
           const isSpoken = allowActions && activeSpokenVerse === v.verse;
           const isPulsing = allowActions && pulsingVerse === v.verse;
@@ -464,10 +494,13 @@ export const Reader: React.FC<ReaderProps> = ({
               <p
                 onClick={allowActions ? () => {
                   setSelectedVerse(isSelected ? null : v.verse);
+                  setShowAllHighlighters(false);
+                  setHlSearch('');
                   if (isSelected) setShowCrossRefsFor(null);
                 } : undefined}
+                style={hlStyle}
                 className={`transition-all ${allowActions ? 'cursor-pointer hover:bg-slate-100/80 dark:hover:bg-slate-800/45 rounded-lg px-2 py-0.5 -mx-2' : ''} ${
-                  ann?.highlight ? HIGHLIGHT_CLASSES[ann.highlight] : ''
+                  activeHls.length > 0 ? 'rounded-lg px-2.5 py-1 -mx-2.5 pl-3.5' : ''
                 } ${isSpoken ? 'bg-sky-500/18 dark:bg-sky-500/20 rounded-lg px-2 py-1 -mx-2 ring-1 ring-sky-500/40' : ''} ${
                   isPulsing ? 'ring-2 ring-emerald-500/70 bg-emerald-500/15 rounded-lg px-2 py-1 -mx-2' : ''
                 }`}
@@ -542,6 +575,27 @@ export const Reader: React.FC<ReaderProps> = ({
                     </span>
                   );
                 })()}
+                {labeledActiveHls.length > 0 && (
+                  <span className="inline-flex flex-wrap items-center gap-1 ml-1.5 align-middle font-sans">
+                    {labeledActiveHls.map((hl) => (
+                      <span
+                        key={hl.id}
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium border leading-none"
+                        style={{
+                          backgroundColor: hexToRgba(hl.color, isDark ? 0.22 : 0.14),
+                          borderColor: hexToRgba(hl.color, 0.45),
+                          color: isDark ? '#f1f5f9' : '#0f172a',
+                        }}
+                      >
+                        <span
+                          className="w-1.5 h-1.5 rounded-full shrink-0"
+                          style={{ backgroundColor: hl.color }}
+                        />
+                        {hl.name}
+                      </span>
+                    ))}
+                  </span>
+                )}
                 {ann?.bookmarked && (
                   <Bookmark className="w-3.5 h-3.5 inline-block ml-1.5 -mt-0.5 text-sky-500 fill-sky-500" />
                 )}
@@ -554,25 +608,117 @@ export const Reader: React.FC<ReaderProps> = ({
                     <span className="font-semibold text-slate-500 dark:text-slate-400 pr-1">
                       v{v.verse}
                     </span>
-                    <div className="flex items-center gap-1.5">
-                      {HIGHLIGHT_DOTS.map((dot) => (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {allHighlighters.length === 0 ? (
                         <button
-                          key={dot.color}
                           type="button"
                           onClick={() =>
-                            onSetVerseAnnotation(vKey, {
-                              highlight: ann?.highlight === dot.color ? null : dot.color,
-                            })
+                            onOpenHighlighterManager(vKey, `${book.name} ${chapter}:${v.verse}`)
                           }
-                          title={`Highlight ${dot.label}`}
-                          aria-label={`Highlight verse ${v.verse} ${dot.label}`}
-                          className={`w-5 h-5 rounded-full ${dot.bg} transition-transform hover:scale-110 ${
-                            ann?.highlight === dot.color
-                              ? 'ring-2 ring-offset-2 ring-slate-900 dark:ring-white dark:ring-offset-[#1e293b]'
-                              : ''
-                          }`}
-                        />
-                      ))}
+                          title="Create your first custom highlighter"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-500/15 border border-emerald-500/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/25 transition-colors"
+                        >
+                          <Plus className="w-3 h-3" />
+                          Add Highlighter
+                        </button>
+                      ) : (
+                        <>
+                          {quickHighlighters.map((hl) => {
+                            const isActive = activeHlIds.has(hl.id);
+                            const hasLabel = hl.name.trim().length > 0;
+                            const labelText = getHighlighterDisplayName(hl);
+                            if (!hasLabel) {
+                              return (
+                                <button
+                                  key={hl.id}
+                                  type="button"
+                                  onClick={() =>
+                                    onSetVerseAnnotation(vKey, { toggleHighlight: hl.id })
+                                  }
+                                  title={`${isActive ? 'Remove' : 'Add'} ${labelText} highlight`}
+                                  aria-label={`Toggle ${labelText} highlight on verse ${v.verse}`}
+                                  style={{ backgroundColor: hl.color }}
+                                  className={`w-5 h-5 rounded-full flex items-center justify-center transition-transform hover:scale-110 ${
+                                    isActive
+                                      ? 'ring-2 ring-offset-2 ring-slate-900 dark:ring-white dark:ring-offset-[#1e293b]'
+                                      : ''
+                                  }`}
+                                >
+                                  {isActive && <Check className="w-3 h-3 text-white drop-shadow" />}
+                                </button>
+                              );
+                            }
+                            return (
+                              <button
+                                key={hl.id}
+                                type="button"
+                                onClick={() =>
+                                  onSetVerseAnnotation(vKey, { toggleHighlight: hl.id })
+                                }
+                                title={`${isActive ? 'Remove' : 'Add'} ${hl.name}`}
+                                aria-label={`Toggle ${hl.name} highlight on verse ${v.verse}`}
+                                style={
+                                  isActive
+                                    ? {
+                                        backgroundColor: hexToRgba(hl.color, isDark ? 0.3 : 0.2),
+                                        borderColor: hl.color,
+                                        color: isDark ? '#f8fafc' : '#0f172a',
+                                      }
+                                    : undefined
+                                }
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium border transition-colors ${
+                                  isActive
+                                    ? 'ring-1 ring-white/30'
+                                    : 'bg-slate-100 dark:bg-slate-800/80 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-slate-400 dark:hover:border-slate-500'
+                                }`}
+                              >
+                                <span
+                                  className="w-2 h-2 rounded-full shrink-0"
+                                  style={{ backgroundColor: hl.color }}
+                                />
+                                <span className="max-w-[110px] truncate">{hl.name}</span>
+                                {isActive && <Check className="w-3 h-3 shrink-0" />}
+                              </button>
+                            );
+                          })}
+                          {allHighlighters.length > QUICK_HL_LIMIT && (
+                            <button
+                              type="button"
+                              onClick={() => setShowAllHighlighters((prev) => !prev)}
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium border transition-colors ${
+                                showAllHighlighters
+                                  ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
+                                  : 'bg-slate-100 dark:bg-slate-800/80 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-slate-400'
+                              }`}
+                            >
+                              More ({allHighlighters.length})
+                            </button>
+                          )}
+                          {activeHls.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => onSetVerseAnnotation(vKey, { clearHighlights: true })}
+                              title="Clear all highlights on this verse"
+                              aria-label={`Clear highlights on verse ${v.verse}`}
+                              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-medium text-slate-500 dark:text-slate-400 hover:text-rose-500 hover:bg-rose-500/10 transition-colors"
+                            >
+                              <X className="w-3 h-3" />
+                              Clear
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onOpenHighlighterManager(vKey, `${book.name} ${chapter}:${v.verse}`)
+                            }
+                            title="Create or manage custom highlighters"
+                            className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[11px] font-medium border border-dashed border-slate-300 dark:border-slate-600 text-slate-600 dark:text-slate-300 hover:border-emerald-500 hover:text-emerald-600 dark:hover:text-emerald-400 transition-colors"
+                          >
+                            <Plus className="w-3 h-3" />
+                            New
+                          </button>
+                        </>
+                      )}
                     </div>
                     <div className="w-px h-4 bg-slate-200 dark:bg-slate-700 mx-0.5" />
                     <button
@@ -661,6 +807,77 @@ export const Reader: React.FC<ReaderProps> = ({
                       Word Study
                     </button>
                   </div>
+
+                  {/* Searchable Expanded Highlighter Picker (for 9+ highlighters) */}
+                  {showAllHighlighters && allHighlighters.length > QUICK_HL_LIMIT && (
+                    <div className="rounded-xl bg-white dark:bg-[#1e293b] border border-slate-200 dark:border-slate-700 p-3 space-y-2.5 shadow-lg max-w-xl">
+                      <div className="flex items-center gap-2">
+                        <div className="relative flex-1">
+                          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                          <input
+                            type="text"
+                            value={hlSearch}
+                            onChange={(e) => setHlSearch(e.target.value)}
+                            placeholder="Search your highlighters..."
+                            aria-label="Search highlighters for this verse"
+                            className="w-full pl-8 pr-2.5 py-1.5 rounded-lg text-xs bg-slate-50 dark:bg-[#0f172a] border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onOpenHighlighterManager(vKey, `${book.name} ${chapter}:${v.verse}`)
+                          }
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/35 hover:bg-emerald-500/25 shrink-0"
+                        >
+                          <Plus className="w-3 h-3" />
+                          New
+                        </button>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5 max-h-44 overflow-y-auto pr-1">
+                        {filteredPickerHls.length === 0 ? (
+                          <span className="text-[11px] text-slate-400 py-1">
+                            No highlighters match &ldquo;{hlSearch.trim()}&rdquo;.
+                          </span>
+                        ) : (
+                          filteredPickerHls.map((hl) => {
+                            const isActive = activeHlIds.has(hl.id);
+                            const labelText = hl.name.trim() || hl.color.toUpperCase();
+                            return (
+                              <button
+                                key={hl.id}
+                                type="button"
+                                onClick={() =>
+                                  onSetVerseAnnotation(vKey, { toggleHighlight: hl.id })
+                                }
+                                style={
+                                  isActive
+                                    ? {
+                                        backgroundColor: hexToRgba(hl.color, isDark ? 0.3 : 0.2),
+                                        borderColor: hl.color,
+                                        color: isDark ? '#f8fafc' : '#0f172a',
+                                      }
+                                    : undefined
+                                }
+                                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors ${
+                                  isActive
+                                    ? 'ring-1 ring-white/30'
+                                    : 'bg-slate-50 dark:bg-[#0f172a] border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-slate-400'
+                                }`}
+                              >
+                                <span
+                                  className="w-2.5 h-2.5 rounded-full shrink-0"
+                                  style={{ backgroundColor: hl.color }}
+                                />
+                                <span className="max-w-[140px] truncate">{labelText}</span>
+                                {isActive && <Check className="w-3 h-3 shrink-0" />}
+                              </button>
+                            );
+                          })
+                        )}
+                      </div>
+                    </div>
+                  )}
 
                   {/* Expandable Cross-References Card */}
                   {crossRefResult && (
@@ -1106,17 +1323,61 @@ export const Reader: React.FC<ReaderProps> = ({
                 {mergedVerseNumbers.map((verseNum) => {
                   const pVerse = primaryVerseMap.get(verseNum);
                   const sVerse = secondaryVerseMap.get(verseNum);
+                  const interKey = verseKey(book.id, chapter, verseNum);
+                  const interHls = resolveVerseHighlighters(annotations[interKey], allHighlighters);
+                  const interHlStyle = getVerseHighlightStyle(interHls, isDark);
                   return (
                     <div
                       key={verseNum}
                       data-verse={verseNum}
                       className="rounded-2xl bg-white/70 dark:bg-[#1e293b]/60 border border-slate-200/80 dark:border-slate-700/60 p-4 space-y-2.5"
                     >
-                      <div className="text-xs font-bold text-slate-400 tabular-nums">
-                        Verse {verseNum}
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-slate-400 tabular-nums">
+                          Verse {verseNum}
+                        </span>
+                        {interHls.length > 0 && (
+                          <span className="inline-flex flex-wrap items-center gap-1">
+                            {interHls.map((hl) => {
+                              const hasLabel = hl.name.trim().length > 0;
+                              if (!hasLabel) {
+                                return (
+                                  <span
+                                    key={hl.id}
+                                    title={hl.color.toUpperCase()}
+                                    className="w-2.5 h-2.5 rounded-full shrink-0 ring-1 ring-white/20"
+                                    style={{ backgroundColor: hl.color }}
+                                  />
+                                );
+                              }
+                              return (
+                                <span
+                                  key={hl.id}
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium border leading-none"
+                                  style={{
+                                    backgroundColor: hexToRgba(hl.color, isDark ? 0.22 : 0.14),
+                                    borderColor: hexToRgba(hl.color, 0.45),
+                                    color: isDark ? '#f1f5f9' : '#0f172a',
+                                  }}
+                                >
+                                  <span
+                                    className="w-1.5 h-1.5 rounded-full shrink-0"
+                                    style={{ backgroundColor: hl.color }}
+                                  />
+                                  {hl.name}
+                                </span>
+                              );
+                            })}
+                          </span>
+                        )}
                       </div>
                       {pVerse && (
-                        <div className={`${fontClass} ${sizeClass} text-slate-800 dark:text-slate-100`}>
+                        <div
+                          style={interHlStyle}
+                          className={`${fontClass} ${sizeClass} text-slate-800 dark:text-slate-100 ${
+                            interHls.length > 0 ? 'rounded-lg px-2.5 py-1 pl-3.5 -mx-1' : ''
+                          }`}
+                        >
                           <span className="inline-block font-sans text-[10px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 mr-2 align-middle">
                             {preferences.translation}
                           </span>

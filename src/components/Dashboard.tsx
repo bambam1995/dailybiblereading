@@ -19,7 +19,6 @@ import type {
   FamilyGroup,
   FamilyMemberProgress,
   FamilyPrayerItem,
-  ProfileColor,
   ProfileSummary,
   VerseAnnotation,
 } from '../types/bible';
@@ -32,7 +31,6 @@ import {
   type DailyAssignment,
   type PaceStatus,
 } from '../utils/readingPlans';
-import { ProfileSwitcher } from './ProfileSwitcher';
 import { ProgressStats } from './ProgressStats';
 import { ReadingHeatmap } from './ReadingHeatmap';
 import type { VerseCardTarget } from './VerseCardModal';
@@ -48,10 +46,7 @@ interface DashboardProps {
   chapters: Record<string, ChapterProgress>;
   annotations: Record<string, VerseAnnotation>;
   lastOpened: { bookId: string; chapter: number };
-  profiles: ProfileSummary[];
-  activeProfileId: string;
-  onSelectProfile: (id: string) => void;
-  onCreateProfile: (name: string, color: ProfileColor) => void;
+  activeProfile: ProfileSummary;
   onOpenChapter: (bookId: string, chapter: number, verse?: number | null) => void;
   onToggleChapter: (bookId: string, chapter: number) => void;
   onMarkMultipleComplete: (items: { bookId: string; chapter: number }[]) => void;
@@ -89,10 +84,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
   chapters,
   annotations,
   lastOpened,
-  profiles,
-  activeProfileId,
-  onSelectProfile,
-  onCreateProfile,
+  activeProfile,
   onOpenChapter,
   onToggleChapter,
   onMarkMultipleComplete,
@@ -120,7 +112,6 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const unreadRefs = assignedRefs.filter((r) => !chapters[r.key]?.completed);
   const allAssignedDone = assignedRefs.length > 0 && unreadRefs.length === 0;
   const primaryReadTarget = unreadRefs[0] ?? assignedRefs[0] ?? lastOpened;
-  const activeProfile = profiles.find((p) => p.id === activeProfileId);
 
   const recentBookmarks = Object.entries(annotations)
     .filter(([, a]) => a.bookmarked)
@@ -196,15 +187,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
           </p>
         </div>
 
-        {/* Mobile Profile Switcher + Theme Toggle */}
+        {/* Mobile Theme Toggle */}
         <div className="flex md:hidden items-center gap-2 shrink-0">
-          <ProfileSwitcher
-            profiles={profiles}
-            activeProfileId={activeProfileId}
-            onSelectProfile={onSelectProfile}
-            onCreateProfile={onCreateProfile}
-            compact
-          />
           <button
             type="button"
             onClick={onToggleTheme}

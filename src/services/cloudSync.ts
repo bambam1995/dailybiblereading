@@ -15,7 +15,14 @@ import {
   setDoc,
   type Unsubscribe,
 } from 'firebase/firestore';
-import type { AppState, ChapterProgress, PrayerItem, VerseAnnotation } from '../types/bible';
+import type {
+  AppState,
+  ChapterProgress,
+  HighlighterDefinition,
+  PrayerItem,
+  VerseAnnotation,
+} from '../types/bible';
+import { MAX_CUSTOM_HIGHLIGHTERS, sanitizeCustomHighlighters } from '../data/highlighters';
 import { auth, db, isFirebaseConfigured } from './firebase';
 import { createDefaultApiKeys, normalizeAppState, STATE_VERSION } from './storage';
 import { isAndroidNativeApp } from './updater';
@@ -202,6 +209,21 @@ export function mergeAppStates(local: AppState, cloud: AppState): AppState {
   const chosenPrefs = preferCloudPrefs ? cloud.preferences : local.preferences;
   const chosenLastOpened = preferCloudPrefs ? cloud.lastOpened : local.lastOpened;
 
+  // Union custom highlighters by id so neither device drops custom labels
+  const customHlMap = new Map<string, HighlighterDefinition>();
+  const primaryCustomHls = preferCloudPrefs
+    ? sanitizeCustomHighlighters(local.preferences.customHighlighters)
+    : sanitizeCustomHighlighters(cloud.preferences.customHighlighters);
+  const winningCustomHls = preferCloudPrefs
+    ? sanitizeCustomHighlighters(cloud.preferences.customHighlighters)
+    : sanitizeCustomHighlighters(local.preferences.customHighlighters);
+  for (const hl of primaryCustomHls) customHlMap.set(hl.id, hl);
+  for (const hl of winningCustomHls) customHlMap.set(hl.id, hl);
+  const mergedCustomHighlighters = Array.from(customHlMap.values()).slice(
+    0,
+    MAX_CUSTOM_HIGHLIGHTERS
+  );
+
   const latestTs = new Date(Math.max(localTime, cloudTime, Date.now())).toISOString();
 
   return normalizeAppState({
@@ -209,6 +231,7 @@ export function mergeAppStates(local: AppState, cloud: AppState): AppState {
     updatedAt: latestTs,
     preferences: {
       ...chosenPrefs,
+      customHighlighters: mergedCustomHighlighters,
       // Always keep local device API keys (never overwritten by cloud empty strings)
       apiKeys: local.preferences.apiKeys,
     },

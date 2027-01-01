@@ -6,7 +6,13 @@ import { Reader } from './components/Reader';
 import { Settings } from './components/Settings';
 import { StudyHub } from './components/StudyHub';
 import { VerseCardModal, type VerseCardTarget } from './components/VerseCardModal';
+import { HighlighterManagerModal } from './components/HighlighterManagerModal';
 import { chapterKey, getBookById } from './data/bibleBooks';
+import {
+  getAnnotationHighlightIds,
+  MAX_CUSTOM_HIGHLIGHTERS,
+  MAX_HIGHLIGHTS_PER_VERSE,
+} from './data/highlighters';
 import {
   TOTAL_APOSTOLIC_LESSONS,
   countCompletedApostolicLessons,
@@ -14,10 +20,7 @@ import {
 import {
   DEFAULT_PROFILES,
   apiUrl,
-  cancelAndFlushPendingSync,
   createInitialState,
-  createProfile,
-  deleteProfile,
   fetchProfiles,
   fetchServerState,
   getActiveProfileId,
@@ -39,6 +42,7 @@ import type {
   FamilyPrayerItem,
   FamilyProgressSnapshot,
   HighlightColor,
+  HighlighterDefinition,
   PrayerItem,
   ProfileColor,
   ProfileSummary,
@@ -113,6 +117,11 @@ export function App() {
     countCompletedApostolicLessons(getActiveProfileId())
   );
   const [verseCardTarget, setVerseCardTarget] = useState<VerseCardTarget | null>(null);
+  const [highlighterModal, setHighlighterModal] = useState<{
+    open: boolean;
+    applyToVerseKey?: string | null;
+    applyTargetLabel?: string | null;
+  }>({ open: false });
   const [updateState, setUpdateState] = useState<DesktopUpdateState>(() =>
     createInitialUpdateState()
   );
@@ -538,33 +547,9 @@ export function App() {
     [activeProfileId, cloudUser]
   );
 
-  const handleSelectProfile = useCallback(
-    (nextId: string) => {
-      if (nextId === activeProfileId) return;
-      cancelAndFlushPendingSync();
-      setActiveProfileId(nextId);
-      setActiveProfileIdState(nextId);
-      setState(loadLocalState(nextId));
-      setFocusVerse(null);
-      const targetName = profiles.find((p) => p.id === nextId)?.name;
-      if (targetName) notify(`Switched to ${targetName}`);
-      fetchProfiles().then(setProfiles);
-    },
-    [activeProfileId, profiles, notify]
-  );
-
-  const handleCreateProfile = useCallback(
-    async (name: string, color: ProfileColor) => {
-      const created = await createProfile(name, color);
-      if (created) {
-        await refreshProfiles();
-        handleSelectProfile(created.id);
-        notify(`Created profile "${created.name}"`);
-      } else {
-        notify('Unable to create profile while offline.');
-      }
-    },
-    [refreshProfiles, handleSelectProfile, notify]
+  const activeProfile = useMemo(
+    () => profiles.find((p) => p.id === activeProfileId) ?? profiles[0] ?? DEFAULT_PROFILES[0],
+    [profiles, activeProfileId]
   );
 
   const handleRenameProfile = useCallback(
@@ -578,26 +563,6 @@ export function App() {
       }
     },
     [refreshProfiles, notify]
-  );
-
-  const handleDeleteProfile = useCallback(
-    async (id: string) => {
-      if (profiles.length <= 1) return;
-      const target = profiles.find((p) => p.id === id);
-      const ok = await deleteProfile(id);
-      if (ok) {
-        const list = await refreshProfiles();
-        if (id === activeProfileId && list[0]) {
-          setActiveProfileId(list[0].id);
-          setActiveProfileIdState(list[0].id);
-          setState(loadLocalState(list[0].id));
-        }
-        notify(`Deleted profile "${target?.name ?? ''}"`);
-      } else {
-        notify('Could not delete profile.');
-      }
-    },
-    [profiles, activeProfileId, refreshProfiles, notify]
   );
 
   const updatePreferences = useCallback(
@@ -748,23 +713,57 @@ export function App() {
   );
 
   const handleSetVerseAnnotation = useCallback(
-    (key: string, updates: { highlight?: HighlightColor | null; bookmarked?: boolean }) => {
+    (
+      key: string,
+      updates: {
+        toggleHighlight?: HighlightColor;
+        clearHighlights?: boolean;
+        highlight?: HighlightColor | null;
+        highlights?: HighlightColor[];
+        bookmarked?: boolean;
+      }
+    ) => {
       commitState((prev) => {
         const current = prev.annotations[key];
-        const nextHighlight =
-          updates.highlight === null
-            ? undefined
-            : updates.highlight !== undefined
-              ? updates.highlight
-              : current?.highlight;
+        const currentList = getAnnotationHighlightIds(current);
+        let nextList = currentList;
+
+        if (updates.clearHighlights) {
+          nextList = [];
+        } else if (updates.highlights !== undefined) {
+          const seen = new Set<string>();
+          nextList = updates.highlights
+            .map((h) => h.trim())
+            .filter((h) => {
+              if (!h || seen.has(h)) return false;
+              seen.add(h);
+              return true;
+            })
+            .slice(0, MAX_HIGHLIGHTS_PER_VERSE);
+        } else if (updates.toggleHighlight) {
+          const id = updates.toggleHighlight.trim();
+          if (id) {
+            if (currentList.includes(id)) {
+              nextList = currentList.filter((item) => item !== id);
+            } else if (currentList.length < MAX_HIGHLIGHTS_PER_VERSE) {
+              nextList = [...currentList, id];
+            }
+          }
+        } else if (updates.highlight === null) {
+          nextList = [];
+        } else if (updates.highlight !== undefined) {
+          const id = updates.highlight.trim();
+          nextList = id ? [id] : [];
+        }
+
         const nextBookmarked =
           updates.bookmarked !== undefined ? updates.bookmarked : Boolean(current?.bookmarked);
         const nextAnnotations = { ...prev.annotations };
-        if (!nextHighlight && !nextBookmarked) {
+        if (nextList.length === 0 && !nextBookmarked) {
           delete nextAnnotations[key];
         } else {
           nextAnnotations[key] = {
-            highlight: nextHighlight,
+            ...(nextList.length > 0 ? { highlight: nextList[0], highlights: nextList } : {}),
             bookmarked: nextBookmarked,
             updatedAt: new Date().toISOString(),
           };
@@ -773,6 +772,101 @@ export function App() {
       });
     },
     [commitState]
+  );
+
+  const handleOpenHighlighterManager = useCallback(
+    (applyToVerseKey?: string | null, applyTargetLabel?: string | null) => {
+      setHighlighterModal({
+        open: true,
+        applyToVerseKey: applyToVerseKey ?? null,
+        applyTargetLabel: applyTargetLabel ?? null,
+      });
+    },
+    []
+  );
+
+  const handleSaveCustomHighlighter = useCallback(
+    (hl: HighlighterDefinition, isNew: boolean) => {
+      const applyKey = isNew ? highlighterModal.applyToVerseKey : null;
+      const applyLabel = isNew ? highlighterModal.applyTargetLabel : null;
+      commitState((prev) => {
+        const existing = prev.preferences.customHighlighters ?? [];
+        let nextList: HighlighterDefinition[];
+        if (existing.some((item) => item.id === hl.id)) {
+          nextList = existing.map((item) => (item.id === hl.id ? hl : item));
+        } else {
+          nextList = [...existing, hl].slice(0, MAX_CUSTOM_HIGHLIGHTERS);
+        }
+
+        let nextAnnotations = prev.annotations;
+        if (applyKey) {
+          const current = prev.annotations[applyKey];
+          const ids = getAnnotationHighlightIds(current);
+          if (!ids.includes(hl.id) && ids.length < MAX_HIGHLIGHTS_PER_VERSE) {
+            const updatedIds = [...ids, hl.id];
+            nextAnnotations = {
+              ...prev.annotations,
+              [applyKey]: {
+                highlight: updatedIds[0],
+                highlights: updatedIds,
+                bookmarked: Boolean(current?.bookmarked),
+                updatedAt: new Date().toISOString(),
+              },
+            };
+          }
+        }
+
+        return {
+          ...prev,
+          preferences: {
+            ...prev.preferences,
+            customHighlighters: nextList,
+          },
+          annotations: nextAnnotations,
+        };
+      });
+      const displayLabel = hl.name.trim() ? `"${hl.name.trim()}"` : 'highlight';
+      if (applyKey && applyLabel) {
+        notify(`Created & applied ${displayLabel} to ${applyLabel}`);
+      } else if (isNew) {
+        notify(hl.name.trim() ? `Created highlighter ${displayLabel}` : 'Created custom highlight');
+      } else {
+        notify(hl.name.trim() ? `Saved highlighter ${displayLabel}` : 'Saved custom highlight');
+      }
+    },
+    [commitState, highlighterModal.applyToVerseKey, highlighterModal.applyTargetLabel, notify]
+  );
+
+  const handleDeleteCustomHighlighter = useCallback(
+    (id: string) => {
+      commitState((prev) => {
+        const nextCustom = (prev.preferences.customHighlighters ?? []).filter(
+          (item) => item.id !== id
+        );
+        const nextAnnotations: typeof prev.annotations = {};
+        for (const [key, ann] of Object.entries(prev.annotations)) {
+          const remaining = getAnnotationHighlightIds(ann).filter((item) => item !== id);
+          const bookmarked = Boolean(ann.bookmarked);
+          if (remaining.length > 0 || bookmarked) {
+            nextAnnotations[key] = {
+              ...(remaining.length > 0 ? { highlight: remaining[0], highlights: remaining } : {}),
+              bookmarked,
+              updatedAt: ann.updatedAt,
+            };
+          }
+        }
+        return {
+          ...prev,
+          preferences: {
+            ...prev.preferences,
+            customHighlighters: nextCustom,
+          },
+          annotations: nextAnnotations,
+        };
+      });
+      notify('Deleted custom highlighter');
+    },
+    [commitState, notify]
   );
 
   const handleRemoveAnnotation = useCallback(
@@ -1245,10 +1339,7 @@ export function App() {
         totalChapters={completion.totalChapters}
         percentComplete={completion.percentComplete}
         streak={streak.currentStreak}
-        profiles={profiles}
-        activeProfileId={activeProfileId}
-        onSelectProfile={handleSelectProfile}
-        onCreateProfile={handleCreateProfile}
+        activeProfile={activeProfile}
         cloudUser={cloudUser}
         cloudSyncStatus={cloudSyncStatus}
       />
@@ -1308,10 +1399,7 @@ export function App() {
             chapters={state.chapters}
             annotations={state.annotations}
             lastOpened={state.lastOpened}
-            profiles={profiles}
-            activeProfileId={activeProfileId}
-            onSelectProfile={handleSelectProfile}
-            onCreateProfile={handleCreateProfile}
+            activeProfile={activeProfile}
             onOpenChapter={handleOpenChapter}
             onToggleChapter={handleToggleChapter}
             onMarkMultipleComplete={handleMarkMultipleComplete}
@@ -1367,6 +1455,7 @@ export function App() {
             onToggleChapterComplete={handleToggleChapter}
             onUpdateChapterDetails={handleUpdateChapterDetails}
             onSetVerseAnnotation={handleSetVerseAnnotation}
+            onOpenHighlighterManager={handleOpenHighlighterManager}
             onAddPrayerFromVerse={handleAddPrayerFromVerse}
             onOpenVerseCard={setVerseCardTarget}
             onSearchWord={handleSearchWord}
@@ -1384,6 +1473,8 @@ export function App() {
             initialSearch={pendingStudySearch}
             onOpenPassage={(b, c, v) => handleOpenChapter(b, c, v ?? null)}
             onUpdateChapterNote={(b, c, note) => handleUpdateChapterDetails(b, c, { note })}
+            onSetVerseAnnotation={handleSetVerseAnnotation}
+            onOpenHighlighterManager={() => handleOpenHighlighterManager()}
             onRemoveAnnotation={handleRemoveAnnotation}
             onAddPrayer={handleAddPrayer}
             onTogglePrayerAnswered={handleTogglePrayerAnswered}
@@ -1406,18 +1497,15 @@ export function App() {
         {activeView === 'settings' && (
           <Settings
             state={{ ...state, preferences: effectivePreferences }}
-            profiles={profiles}
-            activeProfileId={activeProfileId}
+            activeProfile={activeProfile}
             availableTranslations={availableTranslations}
             updateState={updateState}
             onCheckUpdates={handleCheckUpdates}
             onDownloadUpdate={handleDownloadUpdate}
             onInstallUpdate={handleInstallUpdate}
-            onSelectProfile={handleSelectProfile}
-            onCreateProfile={handleCreateProfile}
             onRenameProfile={handleRenameProfile}
-            onDeleteProfile={handleDeleteProfile}
             onUpdatePreferences={updatePreferences}
+            onOpenHighlighterManager={() => handleOpenHighlighterManager()}
             onReplaceState={handleReplaceState}
             onResetAll={handleResetAll}
             onNotify={notify}
@@ -1450,6 +1538,18 @@ export function App() {
           target={verseCardTarget}
           onClose={() => setVerseCardTarget(null)}
           onNotify={notify}
+        />
+      )}
+
+      {highlighterModal.open && (
+        <HighlighterManagerModal
+          customHighlighters={state.preferences.customHighlighters ?? []}
+          annotations={state.annotations}
+          theme={state.preferences.theme}
+          applyTargetLabel={highlighterModal.applyTargetLabel}
+          onSaveHighlighter={handleSaveCustomHighlighter}
+          onDeleteHighlighter={handleDeleteCustomHighlighter}
+          onClose={() => setHighlighterModal({ open: false })}
         />
       )}
 

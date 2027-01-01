@@ -30,6 +30,7 @@ rules_version = '2';
 //           - fontSize: string (optional, 'sm' | 'md' | 'lg' | 'xl')
 //           - strongsEnabled: bool (optional)
 //           - redLettersEnabled: bool (optional)
+//           - customHighlighters: list (optional, <= 200 entries)
 //           - catchUp: map (optional):
 //               - mode: string (optional, 'none' | 'rebalance')
 //               - targetEndDate: string | null (optional, <= 32 chars)
@@ -236,6 +237,7 @@ service cloud.firestore {
           'fontSize',
           'strongsEnabled',
           'redLettersEnabled',
+          'customHighlighters',
           'catchUp',
           'apiKeys'
         ])
@@ -250,6 +252,7 @@ service cloud.firestore {
         && (!('fontSize' in prefs) || prefs.fontSize in validFontSizes)
         && (!('strongsEnabled' in prefs) || prefs.strongsEnabled is bool)
         && (!('redLettersEnabled' in prefs) || prefs.redLettersEnabled is bool)
+        && (!('customHighlighters' in prefs) || (prefs.customHighlighters is list && prefs.customHighlighters.size() <= 200))
         && (!('catchUp' in prefs) || isValidCatchUp(prefs.catchUp))
         && (!('apiKeys' in prefs) || isValidStrippedApiKeys(prefs.apiKeys));
     }

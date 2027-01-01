@@ -60,7 +60,14 @@ export interface SearchHit {
 
 export type Testament = 'OT' | 'NT';
 
-export type HighlightColor = 'amber' | 'emerald' | 'sky' | 'rose';
+export type HighlightColor = string;
+
+export interface HighlighterDefinition {
+  id: string;
+  /** Optional label (empty string for pure color-only highlights, up to 40 chars). */
+  name: string;
+  color: string; // #rrggbb
+}
 
 export type FontFamily = 'serif' | 'sans';
 
@@ -97,6 +104,7 @@ export interface ChapterProgress {
 
 export interface VerseAnnotation {
   highlight?: HighlightColor;
+  highlights?: HighlightColor[];
   bookmarked?: boolean;
   updatedAt: string;
 }
@@ -125,6 +133,7 @@ export interface AppPreferences {
   fontSize: FontSize;
   strongsEnabled?: boolean;
   redLettersEnabled?: boolean;
+  customHighlighters?: HighlighterDefinition[];
   catchUp: CatchUpConfig;
   apiKeys: ApiKeyConfig;
 }

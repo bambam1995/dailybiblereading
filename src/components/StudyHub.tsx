@@ -17,8 +17,15 @@ import {
   Search,
   Trash2,
   Volume2,
+  X,
 } from 'lucide-react';
 import { getBookById, parseChapterKey } from '../data/bibleBooks';
+import {
+  getAllHighlighters,
+  getHighlighterDisplayName,
+  hexToRgba,
+  resolveVerseHighlighters,
+} from '../data/highlighters';
 import { searchScripture } from '../services/bibleApi';
 import { lookupStrongs } from '../services/strongsApi';
 import type { CloudUser } from '../services/cloudSync';
@@ -59,6 +66,11 @@ interface StudyHubProps {
   initialSearch?: { query: string; nonce: number } | null;
   onOpenPassage: (bookId: string, chapter: number, verse?: number) => void;
   onUpdateChapterNote: (bookId: string, chapter: number, note: string) => void;
+  onSetVerseAnnotation: (
+    key: string,
+    updates: { toggleHighlight?: HighlightColor; clearHighlights?: boolean; bookmarked?: boolean }
+  ) => void;
+  onOpenHighlighterManager: () => void;
   onRemoveAnnotation: (key: string) => void;
   onAddPrayer: (prayer: Omit<PrayerItem, 'id' | 'createdAt' | 'status'>) => void;
   onTogglePrayerAnswered: (id: string) => void;
@@ -77,13 +89,6 @@ interface StudyHubProps {
   onStudyProgressChange?: (completedCount: number) => void;
 }
 
-const HIGHLIGHT_PILL_STYLES: Record<HighlightColor, string> = {
-  amber: 'bg-amber-500/20 text-amber-700 dark:text-amber-300 border-amber-500/40',
-  emerald: 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border-emerald-500/40',
-  sky: 'bg-sky-500/20 text-sky-700 dark:text-sky-300 border-sky-500/40',
-  rose: 'bg-rose-500/20 text-rose-700 dark:text-rose-300 border-rose-500/40',
-};
-
 export const StudyHub: React.FC<StudyHubProps> = ({
   preferences,
   availableTranslations,
@@ -93,6 +98,8 @@ export const StudyHub: React.FC<StudyHubProps> = ({
   initialSearch,
   onOpenPassage,
   onUpdateChapterNote,
+  onSetVerseAnnotation,
+  onOpenHighlighterManager,
   onRemoveAnnotation,
   onAddPrayer,
   onTogglePrayerAnswered,
@@ -131,8 +138,14 @@ export const StudyHub: React.FC<StudyHubProps> = ({
   const searchTopRef = useRef<HTMLDivElement | null>(null);
 
   // Highlights filter
-  const [annFilter, setAnnFilter] = useState<'all' | 'bookmarked' | HighlightColor>('all');
+  const isDark = preferences.theme === 'dark';
+  const allHighlighters = useMemo(
+    () => getAllHighlighters(preferences.customHighlighters),
+    [preferences.customHighlighters]
+  );
+  const [annFilter, setAnnFilter] = useState<string>('all');
   const [annQuery, setAnnQuery] = useState('');
+  const [showAllFilterHls, setShowAllFilterHls] = useState(false);
 
   // Notes edit state
   const [editingNoteKey, setEditingNoteKey] = useState<string | null>(null);
@@ -244,12 +257,20 @@ export const StudyHub: React.FC<StudyHubProps> = ({
     executeBibleSearch(candidate);
   };
 
+  const hasMultiHighlightVerse = useMemo(() => {
+    return Object.values(annotations).some(
+      (ann) => resolveVerseHighlighters(ann, allHighlighters).length > 1
+    );
+  }, [annotations, allHighlighters]);
+
   const annotationItems = useMemo(() => {
+    const q = annQuery.trim().toLowerCase();
     return Object.entries(annotations)
       .map(([key, ann]) => {
         const [bookId, chStr, vStr] = key.split(':');
         const book = getBookById(bookId);
         if (!book) return null;
+        const activeHls = resolveVerseHighlighters(ann, allHighlighters);
         return {
           key,
           bookId: book.id,
@@ -257,22 +278,33 @@ export const StudyHub: React.FC<StudyHubProps> = ({
           chapter: Number(chStr),
           verse: Number(vStr),
           label: `${book.name} ${chStr}:${vStr}`,
+          activeHls,
           ...ann,
         };
       })
       .filter((item): item is NonNullable<typeof item> => item !== null)
       .filter((item) => {
         if (annFilter === 'bookmarked' && !item.bookmarked) return false;
-        if (['amber', 'emerald', 'sky', 'rose'].includes(annFilter) && item.highlight !== annFilter) {
+        if (annFilter === 'multi' && item.activeHls.length <= 1) return false;
+        if (
+          annFilter !== 'all' &&
+          annFilter !== 'bookmarked' &&
+          annFilter !== 'multi' &&
+          !item.activeHls.some((h) => h.id === annFilter)
+        ) {
           return false;
         }
-        if (annQuery.trim()) {
-          return item.label.toLowerCase().includes(annQuery.trim().toLowerCase());
+        if (q) {
+          const matchesLabel = item.label.toLowerCase().includes(q);
+          const matchesHl = item.activeHls.some(
+            (h) => h.name.toLowerCase().includes(q) || h.color.toLowerCase().includes(q)
+          );
+          return matchesLabel || matchesHl;
         }
         return true;
       })
       .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
-  }, [annotations, annFilter, annQuery]);
+  }, [annotations, allHighlighters, annFilter, annQuery]);
 
   const reflectionItems = useMemo(() => {
     return Object.entries(chapters)
@@ -815,35 +847,120 @@ export const StudyHub: React.FC<StudyHubProps> = ({
         <section className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2.5">
             <div className="flex flex-wrap items-center gap-1.5">
-              {([
-                { id: 'all', label: 'All' },
-                { id: 'bookmarked', label: 'Bookmarked' },
-                { id: 'amber', label: 'Amber' },
-                { id: 'emerald', label: 'Emerald' },
-                { id: 'sky', label: 'Sky' },
-                { id: 'rose', label: 'Rose' },
-              ] as const).map((chip) => (
+              <button
+                type="button"
+                onClick={() => setAnnFilter('all')}
+                className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors ${
+                  annFilter === 'all'
+                    ? 'bg-emerald-600 border-emerald-600 text-white'
+                    : 'bg-white dark:bg-[#1e293b] border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                All
+              </button>
+              <button
+                type="button"
+                onClick={() => setAnnFilter('bookmarked')}
+                className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors ${
+                  annFilter === 'bookmarked'
+                    ? 'bg-emerald-600 border-emerald-600 text-white'
+                    : 'bg-white dark:bg-[#1e293b] border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                Bookmarked
+              </button>
+              {hasMultiHighlightVerse && (
                 <button
-                  key={chip.id}
                   type="button"
-                  onClick={() => setAnnFilter(chip.id)}
+                  onClick={() => setAnnFilter('multi')}
                   className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors ${
-                    annFilter === chip.id
+                    annFilter === 'multi'
                       ? 'bg-emerald-600 border-emerald-600 text-white'
                       : 'bg-white dark:bg-[#1e293b] border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
                   }`}
                 >
-                  {chip.label}
+                  Multi
                 </button>
-              ))}
+              )}
+              {(() => {
+                const FILTER_LIMIT = 10;
+                const baseList = showAllFilterHls
+                  ? allHighlighters
+                  : allHighlighters.slice(0, FILTER_LIMIT);
+                const visibleList =
+                  !showAllFilterHls &&
+                  annFilter !== 'all' &&
+                  annFilter !== 'bookmarked' &&
+                  annFilter !== 'multi' &&
+                  !baseList.some((h) => h.id === annFilter)
+                    ? [
+                        ...baseList,
+                        ...allHighlighters.filter((h) => h.id === annFilter),
+                      ]
+                    : baseList;
+                return (
+                  <>
+                    {visibleList.map((hl) => {
+                      const selected = annFilter === hl.id;
+                      const displayName = getHighlighterDisplayName(hl);
+                      return (
+                        <button
+                          key={hl.id}
+                          type="button"
+                          onClick={() => setAnnFilter(hl.id)}
+                          style={
+                            selected
+                              ? {
+                                  backgroundColor: hexToRgba(hl.color, isDark ? 0.3 : 0.18),
+                                  borderColor: hl.color,
+                                  color: isDark ? '#f8fafc' : '#0f172a',
+                                }
+                              : undefined
+                          }
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors ${
+                            selected
+                              ? ''
+                              : 'bg-white dark:bg-[#1e293b] border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-slate-400 dark:hover:border-slate-500'
+                          }`}
+                        >
+                          <span
+                            className="w-2.5 h-2.5 rounded-full shrink-0"
+                            style={{ backgroundColor: hl.color }}
+                          />
+                          <span className="max-w-[140px] truncate">{displayName}</span>
+                        </button>
+                      );
+                    })}
+                    {allHighlighters.length > FILTER_LIMIT && (
+                      <button
+                        type="button"
+                        onClick={() => setShowAllFilterHls((prev) => !prev)}
+                        className="px-3 py-1.5 rounded-xl text-xs font-semibold border border-dashed border-slate-300 dark:border-slate-600 text-slate-600 dark:text-slate-300 hover:border-emerald-500 hover:text-emerald-600 dark:hover:text-emerald-400 transition-colors"
+                      >
+                        {showAllFilterHls ? 'Show less' : `Show all (${allHighlighters.length})`}
+                      </button>
+                    )}
+                  </>
+                );
+              })()}
             </div>
-            <input
-              type="text"
-              value={annQuery}
-              onChange={(e) => setAnnQuery(e.target.value)}
-              placeholder="Filter by book..."
-              className="px-3 py-1.5 rounded-xl text-xs bg-white dark:bg-[#1e293b] border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100"
-            />
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={onOpenHighlighterManager}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-emerald-500/15 border border-emerald-500/35 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/25 transition-colors"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                {allHighlighters.length === 0 ? 'Create Highlighter' : 'Manage Highlighters'}
+              </button>
+              <input
+                type="text"
+                value={annQuery}
+                onChange={(e) => setAnnQuery(e.target.value)}
+                placeholder="Filter by book or label..."
+                className="px-3 py-1.5 rounded-xl text-xs bg-white dark:bg-[#1e293b] border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100"
+              />
+            </div>
           </div>
 
           {annotationItems.length === 0 ? (
@@ -876,13 +993,33 @@ export const StudyHub: React.FC<StudyHubProps> = ({
                       </button>
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5">
-                      {item.highlight && (
+                      {item.activeHls.map((hl) => (
                         <span
-                          className={`px-2 py-0.5 rounded-full text-[10px] font-semibold capitalize border ${HIGHLIGHT_PILL_STYLES[item.highlight]}`}
+                          key={hl.id}
+                          style={{
+                            backgroundColor: hexToRgba(hl.color, isDark ? 0.22 : 0.14),
+                            borderColor: hexToRgba(hl.color, 0.45),
+                            color: isDark ? '#f1f5f9' : '#0f172a',
+                          }}
+                          className="inline-flex items-center gap-1 pl-2 pr-1 py-0.5 rounded-full text-[10px] font-semibold border"
                         >
-                          {item.highlight}
+                          <span
+                            className="w-2 h-2 rounded-full shrink-0"
+                            style={{ backgroundColor: hl.color }}
+                          />
+                          <span>{getHighlighterDisplayName(hl)}</span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onSetVerseAnnotation(item.key, { toggleHighlight: hl.id })
+                            }
+                            aria-label={`Remove ${getHighlighterDisplayName(hl)} from ${item.label}`}
+                            className="p-0.5 rounded-full hover:bg-black/15 dark:hover:bg-white/15 transition-colors"
+                          >
+                            <X className="w-2.5 h-2.5" />
+                          </button>
                         </span>
-                      )}
+                      ))}
                       {item.bookmarked && (
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-sky-500/15 text-sky-600 dark:text-sky-300 border border-sky-500/30">
                           <Bookmark className="w-2.5 h-2.5 fill-current" />

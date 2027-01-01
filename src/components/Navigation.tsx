@@ -10,8 +10,8 @@ import {
   Sun,
 } from 'lucide-react';
 import type { CloudSyncStatus, CloudUser } from '../services/cloudSync';
-import type { AppView, ProfileColor, ProfileSummary } from '../types/bible';
-import { ProfileSwitcher } from './ProfileSwitcher';
+import type { AppView, ProfileSummary } from '../types/bible';
+import { PROFILE_COLOR_STYLES } from './ProfileSwitcher';
 
 interface NavigationProps {
   activeView: AppView;
@@ -22,10 +22,7 @@ interface NavigationProps {
   totalChapters: number;
   percentComplete: number;
   streak: number;
-  profiles: ProfileSummary[];
-  activeProfileId: string;
-  onSelectProfile: (id: string) => void;
-  onCreateProfile: (name: string, color: ProfileColor) => void;
+  activeProfile: ProfileSummary;
   cloudUser?: CloudUser | null;
   cloudSyncStatus?: CloudSyncStatus;
 }
@@ -47,10 +44,7 @@ export const Navigation: React.FC<NavigationProps> = ({
   totalChapters,
   percentComplete,
   streak,
-  profiles,
-  activeProfileId,
-  onSelectProfile,
-  onCreateProfile,
+  activeProfile,
   cloudUser,
   cloudSyncStatus,
 }) => {
@@ -88,14 +82,35 @@ export const Navigation: React.FC<NavigationProps> = ({
           </button>
         </div>
 
-        {/* Household Profile Switcher */}
+        {/* Active User Profile Badge (opens Settings) */}
         <div className="px-3 pt-4">
-          <ProfileSwitcher
-            profiles={profiles}
-            activeProfileId={activeProfileId}
-            onSelectProfile={onSelectProfile}
-            onCreateProfile={onCreateProfile}
-          />
+          {(() => {
+            const st = PROFILE_COLOR_STYLES[activeProfile.color] ?? PROFILE_COLOR_STYLES.emerald;
+            return (
+              <button
+                type="button"
+                onClick={() => onSelectView('settings')}
+                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#1e293b]/80 hover:border-emerald-500/40 transition-colors text-left"
+              >
+                {cloudUser?.photoURL ? (
+                  <img
+                    src={cloudUser.photoURL}
+                    alt=""
+                    className="w-6 h-6 rounded-full object-cover ring-1 ring-slate-600/40 shrink-0"
+                  />
+                ) : (
+                  <div
+                    className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold shrink-0 ${st.bg} ${st.text}`}
+                  >
+                    {(activeProfile.name || 'U').charAt(0).toUpperCase()}
+                  </div>
+                )}
+                <span className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
+                  {activeProfile.name || 'My Reading'}
+                </span>
+              </button>
+            );
+          })()}
         </div>
 
         {/* Navigation links */}

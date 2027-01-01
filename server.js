@@ -128,6 +128,7 @@ function getInitialSeedState() {
       compareLayout: 'split',
       fontFamily: 'serif',
       fontSize: 'md',
+      customHighlighters: [],
       catchUp: { mode: 'none' },
       apiKeys: {
         esvApiKey: '',
